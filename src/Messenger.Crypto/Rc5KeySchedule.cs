@@ -42,6 +42,8 @@ public sealed class Rc5KeySchedule
 
     public uint GetSubkey(int index) => _subkeys[index];
 
+    internal ReadOnlySpan<uint> Subkeys => _subkeys;
+
     private static uint[] Expand(ReadOnlySpan<byte> key, int rounds)
     {
         int wordsInKey = Math.Max(1, (key.Length + WordSizeBytes - 1) / WordSizeBytes);
