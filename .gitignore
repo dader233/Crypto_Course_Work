@@ -1,0 +1,12 @@
+materials/
+
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+**/*.user
+**/TestResults/
+**/coverage/
+**/*.db
+**/*.db-shm
+**/*.db-wal
