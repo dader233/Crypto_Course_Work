@@ -1,0 +1,54 @@
+using Messenger.Contracts.Rooms;
+using Messenger.Server.Persistence;
+using Messenger.Server.Rooms;
+using Microsoft.EntityFrameworkCore;
+
+namespace Messenger.Server.Tests.Rooms;
+
+public sealed class RoomServiceValidationTests
+{
+    private const string TestConnectionString =
+        "Host=localhost;Port=5432;Database=messenger;Username=messenger";
+
+    [Fact]
+    public async Task CreateAsync_RejectsInvalidPublicKeyBeforeDatabaseAccess()
+    {
+        await using MessengerDbContext database = CreateContext();
+        var service = new RoomService(database);
+
+        RoomResult<RoomResponse> result = await service.CreateAsync(
+            Guid.NewGuid(),
+            new CreateRoomRequest(
+                Guid.NewGuid(),
+                new byte[10],
+                RoomAlgorithm.Rc5,
+                RoomCipherMode.Cbc,
+                RoomPadding.Pkcs7),
+            CancellationToken.None);
+
+        Assert.Equal(RoomResultStatus.InvalidInput, result.Status);
+    }
+
+    [Fact]
+    public async Task JoinAsync_RejectsInvalidPublicKeyBeforeDatabaseAccess()
+    {
+        await using MessengerDbContext database = CreateContext();
+        var service = new RoomService(database);
+
+        RoomResult<RoomResponse> result = await service.JoinAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            new JoinRoomRequest(new byte[10]),
+            CancellationToken.None);
+
+        Assert.Equal(RoomResultStatus.InvalidInput, result.Status);
+    }
+
+    private static MessengerDbContext CreateContext()
+    {
+        var options = new DbContextOptionsBuilder<MessengerDbContext>()
+            .UseNpgsql(TestConnectionString)
+            .Options;
+        return new MessengerDbContext(options);
+    }
+}

@@ -1,6 +1,8 @@
+using System.Text.Json.Serialization;
 using Messenger.Server.Auth;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
+using Messenger.Server.Rooms;
 using Messenger.Server.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +20,9 @@ builder.Services.AddDbContext<MessengerDbContext>(
 builder.Services.AddSingleton<PasswordHasher>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<ContactService>();
+builder.Services.AddScoped<RoomService>();
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services
     .AddAuthentication(SessionAuthenticationDefaults.Scheme)
     .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(
@@ -70,6 +75,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapAuthEndpoints();
 app.MapContactEndpoints();
+app.MapRoomEndpoints();
 
 await app.RunAsync();
 

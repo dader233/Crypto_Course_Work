@@ -1,5 +1,6 @@
 using Messenger.Server.Auth;
 using Messenger.Server.Contacts;
+using Messenger.Server.Rooms;
 using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Persistence;
@@ -13,11 +14,14 @@ public sealed class MessengerDbContext(DbContextOptions<MessengerDbContext> opti
 
     public DbSet<ContactRelationship> Contacts => Set<ContactRelationship>();
 
+    public DbSet<Room> Rooms => Set<Room>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureUsers(modelBuilder);
         ConfigureSessions(modelBuilder);
         ConfigureContacts(modelBuilder);
+        ConfigureRooms(modelBuilder);
     }
 
     private static void ConfigureUsers(ModelBuilder modelBuilder)
@@ -127,6 +131,74 @@ public sealed class MessengerDbContext(DbContextOptions<MessengerDbContext> opti
                 .HasForeignKey(contact => contact.AddresseeId)
                 .OnDelete(DeleteBehavior.Cascade)
                 .HasConstraintName("fk_contacts_addressee");
+        });
+    }
+
+    private static void ConfigureRooms(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Room>(entity =>
+        {
+            entity.ToTable("rooms");
+            entity.HasKey(room => room.Id).HasName("pk_rooms");
+            entity.Property<uint>("Version").IsRowVersion();
+
+            entity.Property(room => room.Id).HasColumnName("room_id");
+            entity.Property(room => room.CreatorId).HasColumnName("creator_id");
+            entity.Property(room => room.PartnerId).HasColumnName("partner_id");
+            entity.Property(room => room.CreatorPublicKey)
+                .HasColumnName("creator_public_key")
+                .IsRequired();
+            entity.Property(room => room.PartnerPublicKey)
+                .HasColumnName("partner_public_key");
+            entity.Property(room => room.Algorithm)
+                .HasColumnName("algorithm")
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(room => room.Mode)
+                .HasColumnName("cipher_mode")
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(room => room.Padding)
+                .HasColumnName("padding_mode")
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(room => room.Status)
+                .HasColumnName("status")
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(room => room.CreatorConnected)
+                .HasColumnName("creator_connected")
+                .IsRequired();
+            entity.Property(room => room.PartnerConnected)
+                .HasColumnName("partner_connected")
+                .IsRequired();
+            entity.Property(room => room.CreatedAtUtc)
+                .HasColumnName("created_at_utc")
+                .IsRequired();
+            entity.Property(room => room.ActivatedAtUtc)
+                .HasColumnName("activated_at_utc");
+            entity.Property(room => room.ClosedAtUtc)
+                .HasColumnName("closed_at_utc");
+
+            entity.HasIndex(room => new { room.CreatorId, room.Status })
+                .HasDatabaseName("ix_rooms_creator_status");
+            entity.HasIndex(room => new { room.PartnerId, room.Status })
+                .HasDatabaseName("ix_rooms_partner_status");
+
+            entity.HasOne<UserAccount>()
+                .WithMany()
+                .HasForeignKey(room => room.CreatorId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_rooms_creator");
+            entity.HasOne<UserAccount>()
+                .WithMany()
+                .HasForeignKey(room => room.PartnerId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_rooms_partner");
         });
     }
 }

@@ -1,6 +1,7 @@
 using Messenger.Server.Auth;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
+using Messenger.Server.Rooms;
 using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Tests.Persistence;
@@ -36,6 +37,9 @@ public sealed class MessengerDbContextTests
         Assert.Contains(
             migrations,
             migration => migration.EndsWith("_AddContacts", StringComparison.Ordinal));
+        Assert.Contains(
+            migrations,
+            migration => migration.EndsWith("_AddRooms", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -69,6 +73,11 @@ public sealed class MessengerDbContextTests
         Assert.NotNull(contactEntity);
         Assert.Equal("contacts", contactEntity.GetTableName());
         Assert.Equal(2, contactEntity.FindPrimaryKey()!.Properties.Count);
+
+        var roomEntity = context.Model.FindEntityType(typeof(Room));
+        Assert.NotNull(roomEntity);
+        Assert.Equal("rooms", roomEntity.GetTableName());
+        Assert.Equal(2, roomEntity.GetForeignKeys().Count());
     }
 
     [Fact]

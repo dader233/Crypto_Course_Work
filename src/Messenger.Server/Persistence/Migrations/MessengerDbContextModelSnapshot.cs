@@ -152,6 +152,92 @@ namespace Messenger.Server.Persistence.Migrations
                     b.ToTable("contacts", (string)null);
                 });
 
+            modelBuilder.Entity("Messenger.Server.Rooms.Room", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("room_id");
+
+                    b.Property<DateTimeOffset?>("ActivatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("activated_at_utc");
+
+                    b.Property<string>("Algorithm")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("algorithm");
+
+                    b.Property<DateTimeOffset?>("ClosedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at_utc");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<bool>("CreatorConnected")
+                        .HasColumnType("boolean")
+                        .HasColumnName("creator_connected");
+
+                    b.Property<Guid>("CreatorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("creator_id");
+
+                    b.Property<byte[]>("CreatorPublicKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("creator_public_key");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("cipher_mode");
+
+                    b.Property<string>("Padding")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("padding_mode");
+
+                    b.Property<bool>("PartnerConnected")
+                        .HasColumnType("boolean")
+                        .HasColumnName("partner_connected");
+
+                    b.Property<Guid>("PartnerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("partner_id");
+
+                    b.Property<byte[]>("PartnerPublicKey")
+                        .HasColumnType("bytea")
+                        .HasColumnName("partner_public_key");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_rooms");
+
+                    b.HasIndex("CreatorId", "Status")
+                        .HasDatabaseName("ix_rooms_creator_status");
+
+                    b.HasIndex("PartnerId", "Status")
+                        .HasDatabaseName("ix_rooms_partner_status");
+
+                    b.ToTable("rooms", (string)null);
+                });
+
             modelBuilder.Entity("Messenger.Server.Auth.UserSession", b =>
                 {
                     b.HasOne("Messenger.Server.Auth.UserAccount", "User")
@@ -179,6 +265,23 @@ namespace Messenger.Server.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_contacts_requester");
+                });
+
+            modelBuilder.Entity("Messenger.Server.Rooms.Room", b =>
+                {
+                    b.HasOne("Messenger.Server.Auth.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("CreatorId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_rooms_creator");
+
+                    b.HasOne("Messenger.Server.Auth.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("PartnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_rooms_partner");
                 });
 
             modelBuilder.Entity("Messenger.Server.Auth.UserAccount", b =>
