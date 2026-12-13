@@ -1,4 +1,7 @@
+using Messenger.Server.Auth;
 using Messenger.Server.Persistence;
+using Messenger.Server.Security;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -11,6 +14,14 @@ string connectionString = builder.Configuration.GetConnectionString("Postgres")
 
 builder.Services.AddDbContext<MessengerDbContext>(
     options => options.UseNpgsql(connectionString));
+builder.Services.AddSingleton<PasswordHasher>();
+builder.Services.AddScoped<AuthService>();
+builder.Services
+    .AddAuthentication(SessionAuthenticationDefaults.Scheme)
+    .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(
+        SessionAuthenticationDefaults.Scheme,
+        configureOptions: null);
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
@@ -52,6 +63,10 @@ if (!migrated)
     Environment.ExitCode = 1;
     return;
 }
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapAuthEndpoints();
 
 await app.RunAsync();
 

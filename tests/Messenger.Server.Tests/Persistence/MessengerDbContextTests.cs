@@ -1,3 +1,4 @@
+using Messenger.Server.Auth;
 using Messenger.Server.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,6 +29,37 @@ public sealed class MessengerDbContextTests
         Assert.Contains(
             migrations,
             migration => migration.EndsWith("_InitialCreate", StringComparison.Ordinal));
+        Assert.Contains(
+            migrations,
+            migration => migration.EndsWith("_AddAuthentication", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Model_ContainsUsersAndSessionsWithoutPlaintextPassword()
+    {
+        using MessengerDbContext context = CreateContext();
+
+        var userEntity = context.Model.FindEntityType(typeof(UserAccount));
+        var sessionEntity = context.Model.FindEntityType(typeof(UserSession));
+
+        Assert.NotNull(userEntity);
+        Assert.NotNull(sessionEntity);
+        Assert.Equal("users", userEntity.GetTableName());
+        Assert.Equal("sessions", sessionEntity.GetTableName());
+        Assert.Contains(
+            userEntity.GetProperties(),
+            property => property.Name == nameof(UserAccount.PasswordHash));
+        Assert.DoesNotContain(
+            userEntity.GetProperties(),
+            property => property.Name.Contains("Plain", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            userEntity.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Single().Name == nameof(UserAccount.Login));
+        Assert.Contains(
+            sessionEntity.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Single().Name == nameof(UserSession.TokenHash));
     }
 
     [Fact]
