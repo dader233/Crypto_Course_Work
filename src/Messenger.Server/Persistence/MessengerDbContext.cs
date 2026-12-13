@@ -1,4 +1,5 @@
 using Messenger.Server.Auth;
+using Messenger.Server.Contacts;
 using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Persistence;
@@ -10,10 +11,13 @@ public sealed class MessengerDbContext(DbContextOptions<MessengerDbContext> opti
 
     public DbSet<UserSession> Sessions => Set<UserSession>();
 
+    public DbSet<ContactRelationship> Contacts => Set<ContactRelationship>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureUsers(modelBuilder);
         ConfigureSessions(modelBuilder);
+        ConfigureContacts(modelBuilder);
     }
 
     private static void ConfigureUsers(ModelBuilder modelBuilder)
@@ -82,6 +86,47 @@ public sealed class MessengerDbContext(DbContextOptions<MessengerDbContext> opti
                 .HasForeignKey(session => session.UserId)
                 .OnDelete(DeleteBehavior.Cascade)
                 .HasConstraintName("fk_sessions_users");
+        });
+    }
+
+    private static void ConfigureContacts(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ContactRelationship>(entity =>
+        {
+            entity.ToTable("contacts");
+            entity.HasKey(contact => new { contact.UserLowId, contact.UserHighId })
+                .HasName("pk_contacts");
+
+            entity.Property(contact => contact.UserLowId).HasColumnName("user_low_id");
+            entity.Property(contact => contact.UserHighId).HasColumnName("user_high_id");
+            entity.Property(contact => contact.RequesterId).HasColumnName("requester_id");
+            entity.Property(contact => contact.AddresseeId).HasColumnName("addressee_id");
+            entity.Property(contact => contact.Status)
+                .HasColumnName("status")
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .IsRequired();
+            entity.Property(contact => contact.CreatedAtUtc)
+                .HasColumnName("created_at_utc")
+                .IsRequired();
+            entity.Property(contact => contact.AcceptedAtUtc)
+                .HasColumnName("accepted_at_utc");
+
+            entity.HasIndex(contact => new { contact.RequesterId, contact.Status })
+                .HasDatabaseName("ix_contacts_requester_status");
+            entity.HasIndex(contact => new { contact.AddresseeId, contact.Status })
+                .HasDatabaseName("ix_contacts_addressee_status");
+
+            entity.HasOne<UserAccount>()
+                .WithMany()
+                .HasForeignKey(contact => contact.RequesterId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_contacts_requester");
+            entity.HasOne<UserAccount>()
+                .WithMany()
+                .HasForeignKey(contact => contact.AddresseeId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_contacts_addressee");
         });
     }
 }

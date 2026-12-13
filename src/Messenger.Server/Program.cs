@@ -1,4 +1,5 @@
 using Messenger.Server.Auth;
+using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
 using Messenger.Server.Security;
 using Microsoft.AspNetCore.Authentication;
@@ -16,6 +17,7 @@ builder.Services.AddDbContext<MessengerDbContext>(
     options => options.UseNpgsql(connectionString));
 builder.Services.AddSingleton<PasswordHasher>();
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<ContactService>();
 builder.Services
     .AddAuthentication(SessionAuthenticationDefaults.Scheme)
     .AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>(
@@ -67,6 +69,7 @@ if (!migrated)
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapAuthEndpoints();
+app.MapContactEndpoints();
 
 await app.RunAsync();
 

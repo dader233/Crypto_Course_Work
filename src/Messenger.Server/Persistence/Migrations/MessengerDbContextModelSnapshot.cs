@@ -108,6 +108,50 @@ namespace Messenger.Server.Persistence.Migrations
                     b.ToTable("sessions", (string)null);
                 });
 
+            modelBuilder.Entity("Messenger.Server.Contacts.ContactRelationship", b =>
+                {
+                    b.Property<Guid>("UserLowId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_low_id");
+
+                    b.Property<Guid>("UserHighId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_high_id");
+
+                    b.Property<DateTimeOffset?>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at_utc");
+
+                    b.Property<Guid>("AddresseeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("addressee_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("RequesterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("requester_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("UserLowId", "UserHighId")
+                        .HasName("pk_contacts");
+
+                    b.HasIndex("AddresseeId", "Status")
+                        .HasDatabaseName("ix_contacts_addressee_status");
+
+                    b.HasIndex("RequesterId", "Status")
+                        .HasDatabaseName("ix_contacts_requester_status");
+
+                    b.ToTable("contacts", (string)null);
+                });
+
             modelBuilder.Entity("Messenger.Server.Auth.UserSession", b =>
                 {
                     b.HasOne("Messenger.Server.Auth.UserAccount", "User")
@@ -118,6 +162,23 @@ namespace Messenger.Server.Persistence.Migrations
                         .HasConstraintName("fk_sessions_users");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Messenger.Server.Contacts.ContactRelationship", b =>
+                {
+                    b.HasOne("Messenger.Server.Auth.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AddresseeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_contacts_addressee");
+
+                    b.HasOne("Messenger.Server.Auth.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("RequesterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_contacts_requester");
                 });
 
             modelBuilder.Entity("Messenger.Server.Auth.UserAccount", b =>

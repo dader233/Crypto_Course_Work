@@ -1,4 +1,5 @@
 using Messenger.Server.Auth;
+using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -32,6 +33,9 @@ public sealed class MessengerDbContextTests
         Assert.Contains(
             migrations,
             migration => migration.EndsWith("_AddAuthentication", StringComparison.Ordinal));
+        Assert.Contains(
+            migrations,
+            migration => migration.EndsWith("_AddContacts", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -60,6 +64,11 @@ public sealed class MessengerDbContextTests
             sessionEntity.GetIndexes(),
             index => index.IsUnique
                 && index.Properties.Single().Name == nameof(UserSession.TokenHash));
+
+        var contactEntity = context.Model.FindEntityType(typeof(ContactRelationship));
+        Assert.NotNull(contactEntity);
+        Assert.Equal("contacts", contactEntity.GetTableName());
+        Assert.Equal(2, contactEntity.FindPrimaryKey()!.Properties.Count);
     }
 
     [Fact]
