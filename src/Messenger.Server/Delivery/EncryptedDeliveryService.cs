@@ -9,6 +9,7 @@ namespace Messenger.Server.Delivery;
 public sealed class EncryptedDeliveryService(
     MessengerDbContext database,
     RabbitMqPublisher publisher,
+    RabbitMqDeliveryConsumer consumer,
     ILogger<EncryptedDeliveryService> logger)
 {
     public async Task<EncryptedDeliveryResult<PublishEncryptedChunkResponse>> PublishAsync(
@@ -54,7 +55,7 @@ public sealed class EncryptedDeliveryService(
         Guid recipientId = currentUserId == room.CreatorId
             ? room.PartnerId
             : room.CreatorId;
-        var envelope = new StoredCiphertextEnvelope(
+        var envelope = new EncryptedEnvelope(
             "1",
             request.MessageId,
             room.Id,
@@ -67,6 +68,8 @@ public sealed class EncryptedDeliveryService(
             request.InitializationVector,
             request.Delta is { Length: > 0 } ? request.Delta : null,
             request.Ciphertext);
+
+        consumer.EnsureRoom(recipientId, room.Id);
 
         try
         {

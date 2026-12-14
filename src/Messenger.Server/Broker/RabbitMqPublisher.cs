@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Messenger.Server.Delivery;
+using Messenger.Contracts.Delivery;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -34,16 +34,18 @@ public sealed class RabbitMqPublisher(
 
     public static string QueueName(Guid roomId, Guid recipientId)
     {
-        return $"messenger.room.{roomId:N}.recipient.{recipientId:N}";
+        return RabbitMqTopology.QueueName(roomId, recipientId);
     }
 
     public async Task PublishAsync(
         Guid roomId,
         Guid recipientId,
-        StoredCiphertextEnvelope envelope,
+        EncryptedEnvelope envelope,
         CancellationToken cancellationToken)
     {
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(envelope);
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(
+            envelope,
+            DeliveryJson.Options);
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -51,7 +53,11 @@ public sealed class RabbitMqPublisher(
             ObjectDisposedException.ThrowIf(_disposed, this);
             IChannel channel = await GetChannelAsync(cancellationToken);
             string queueName = QueueName(roomId, recipientId);
-            await DeclareTopologyAsync(channel, queueName, cancellationToken);
+            await RabbitMqTopology.DeclareAsync(
+                channel,
+                _options,
+                queueName,
+                cancellationToken);
 
             var properties = new BasicProperties
             {
@@ -184,36 +190,6 @@ public sealed class RabbitMqPublisher(
         return _channel;
     }
 
-    private async Task DeclareTopologyAsync(
-        IChannel channel,
-        string queueName,
-        CancellationToken cancellationToken)
-    {
-        await channel.ExchangeDeclareAsync(
-            exchange: _options.ExchangeName,
-            type: ExchangeType.Direct,
-            durable: true,
-            autoDelete: false,
-            arguments: null,
-            cancellationToken: cancellationToken);
-
-        IDictionary<string, object?> queueArguments =
-            CreateQueueArguments(_options);
-        await channel.QueueDeclareAsync(
-            queue: queueName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: queueArguments,
-            cancellationToken: cancellationToken);
-        await channel.QueueBindAsync(
-            queue: queueName,
-            exchange: _options.ExchangeName,
-            routingKey: queueName,
-            arguments: null,
-            cancellationToken: cancellationToken);
-    }
-
     private async Task ResetConnectionAsync()
     {
         IChannel? channel = Interlocked.Exchange(ref _channel, null);
@@ -260,13 +236,7 @@ public sealed class RabbitMqPublisher(
     internal static IDictionary<string, object?> CreateQueueArguments(
         RabbitMqOptions options)
     {
-        return new Dictionary<string, object?>
-        {
-            ["x-message-ttl"] = options.QueueTtlMilliseconds,
-            ["x-max-length"] = options.MaximumQueueLength,
-            ["x-overflow"] = "reject-publish",
-            ["x-single-active-consumer"] = true
-        };
+        return RabbitMqTopology.CreateQueueArguments(options);
     }
 
     internal static bool IsBrokerFailure(Exception exception)

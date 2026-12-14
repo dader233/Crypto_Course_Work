@@ -6,6 +6,7 @@ using Messenger.Server.Delivery;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;
 using Messenger.Server.Security;
+using Messenger.Server.WebSockets;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,6 +27,8 @@ builder.Services.AddScoped<RoomService>();
 builder.Services.Configure<RabbitMqOptions>(
     builder.Configuration.GetSection(RabbitMqOptions.SectionName));
 builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddSingleton<WebSocketConnectionHub>();
+builder.Services.AddSingleton<RabbitMqDeliveryConsumer>();
 builder.Services.AddScoped<EncryptedDeliveryService>();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -77,12 +80,17 @@ if (!migrated)
     return;
 }
 
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(30)
+});
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapAuthEndpoints();
 app.MapContactEndpoints();
 app.MapRoomEndpoints();
 app.MapDeliveryEndpoints();
+app.MapWebSocketEndpoints();
 
 await app.RunAsync();
 

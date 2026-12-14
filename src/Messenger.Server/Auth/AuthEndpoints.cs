@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Messenger.Server.Security;
+using Messenger.Server.WebSockets;
 
 namespace Messenger.Server.Auth;
 
@@ -57,6 +58,7 @@ public static class AuthEndpoints
     private static async Task<IResult> LogoutAsync(
         ClaimsPrincipal user,
         AuthService authService,
+        WebSocketConnectionHub connectionHub,
         CancellationToken cancellationToken)
     {
         string? sessionValue = user.FindFirstValue(
@@ -67,6 +69,7 @@ public static class AuthEndpoints
         }
 
         await authService.RevokeSessionAsync(sessionId, cancellationToken);
+        connectionHub.CloseSession(sessionId);
         return Results.NoContent();
     }
 

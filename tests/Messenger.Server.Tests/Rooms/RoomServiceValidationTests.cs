@@ -2,6 +2,7 @@ using Messenger.Contracts.Rooms;
 using Messenger.Server.Broker;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;
+using Messenger.Server.WebSockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -21,6 +22,7 @@ public sealed class RoomServiceValidationTests
         var service = new RoomService(
             database,
             publisher,
+            new WebSocketConnectionHub(),
             NullLogger<RoomService>.Instance);
 
         RoomResult<RoomResponse> result = await service.CreateAsync(
@@ -44,6 +46,7 @@ public sealed class RoomServiceValidationTests
         var service = new RoomService(
             database,
             publisher,
+            new WebSocketConnectionHub(),
             NullLogger<RoomService>.Instance);
 
         RoomResult<RoomResponse> result = await service.JoinAsync(

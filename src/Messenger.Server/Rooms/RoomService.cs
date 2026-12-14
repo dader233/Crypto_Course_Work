@@ -1,6 +1,7 @@
 using Messenger.Server.Broker;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
+using Messenger.Server.WebSockets;
 using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Rooms;
@@ -8,6 +9,7 @@ namespace Messenger.Server.Rooms;
 public sealed class RoomService(
     MessengerDbContext database,
     RabbitMqPublisher publisher,
+    WebSocketConnectionHub connectionHub,
     ILogger<RoomService> logger)
 {
     public async Task<RoomResult<RoomResponse>> CreateAsync(
@@ -211,6 +213,7 @@ public sealed class RoomService(
                 room.PartnerId,
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            connectionHub.CancelRoom(room.Id);
             return Success(ToResponse(room));
         }
         catch (DbUpdateConcurrencyException)

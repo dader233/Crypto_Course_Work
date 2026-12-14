@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Messenger.Server.Auth;
@@ -48,6 +49,7 @@ public sealed class SessionAuthenticationHandler(
             {
                 item.Id,
                 item.UserId,
+                item.ExpiresAtUtc,
                 Login = item.User.Login
             })
             .SingleOrDefaultAsync(Context.RequestAborted);
@@ -61,7 +63,10 @@ public sealed class SessionAuthenticationHandler(
         [
             new(ClaimTypes.NameIdentifier, session.UserId.ToString()),
             new(ClaimTypes.Name, session.Login),
-            new(SessionAuthenticationDefaults.SessionIdClaim, session.Id.ToString())
+            new(SessionAuthenticationDefaults.SessionIdClaim, session.Id.ToString()),
+            new(
+                SessionAuthenticationDefaults.ExpiresAtUtcClaim,
+                session.ExpiresAtUtc.ToString("O", CultureInfo.InvariantCulture))
         ];
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var principal = new ClaimsPrincipal(identity);

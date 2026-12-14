@@ -1,8 +1,6 @@
-using Messenger.Contracts.Delivery;
+namespace Messenger.Contracts.Delivery;
 
-namespace Messenger.Server.Delivery;
-
-public sealed record StoredCiphertextEnvelope(
+public sealed record EncryptedEnvelope(
     string Version,
     Guid MessageId,
     Guid RoomId,
