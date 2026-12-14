@@ -1,26 +1,15 @@
-using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Text;
-using System.Text.Json;
 using Messenger.Contracts.Auth;
 
 namespace Messenger.Client.Services;
 
 public sealed class AuthApiClient : IAuthApiClient
 {
-    private static readonly JsonSerializerOptions JsonOptions =
-        new(JsonSerializerDefaults.Web);
-    private readonly HttpClient _httpClient;
-    private readonly Uri _serverAddress;
+    private readonly ApiTransport _transport;
 
     public AuthApiClient(HttpClient httpClient, Uri? serverAddress = null)
     {
-        _httpClient = httpClient;
-        Uri address = serverAddress ?? new Uri("http://localhost:5080/");
-        _serverAddress = new Uri(
-            address.AbsoluteUri.TrimEnd('/') + "/",
-            UriKind.Absolute);
+        _transport = new ApiTransport(httpClient, serverAddress);
     }
 
     public async Task<AuthUserResponse> RegisterAsync(
@@ -28,10 +17,9 @@ public sealed class AuthApiClient : IAuthApiClient
         string password,
         CancellationToken cancellationToken = default)
     {
-        AuthUserResponse response = await SendAsync<AuthUserResponse>(
-            HttpMethod.Post,
+        AuthUserResponse response = await _transport.PostAsync<AuthUserResponse>(
             "api/auth/register",
-            token: null,
+            token: string.Empty,
             new RegisterRequest(login, password),
             cancellationToken).ConfigureAwait(false);
         return ValidateUser(response);
@@ -42,10 +30,9 @@ public sealed class AuthApiClient : IAuthApiClient
         string password,
         CancellationToken cancellationToken = default)
     {
-        AuthResponse response = await SendAsync<AuthResponse>(
-            HttpMethod.Post,
+        AuthResponse response = await _transport.PostAsync<AuthResponse>(
             "api/auth/login",
-            token: null,
+            token: string.Empty,
             new LoginRequest(login, password),
             cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(response.Token))
@@ -60,141 +47,22 @@ public sealed class AuthApiClient : IAuthApiClient
         string token,
         CancellationToken cancellationToken = default)
     {
-        AuthUserResponse response = await SendAsync<AuthUserResponse>(
-            HttpMethod.Get,
+        AuthUserResponse response = await _transport.GetAsync<AuthUserResponse>(
             "api/auth/me",
             token,
-            body: null,
             cancellationToken).ConfigureAwait(false);
         return ValidateUser(response);
     }
 
-    public async Task LogoutAsync(
+    public Task LogoutAsync(
         string token,
         CancellationToken cancellationToken = default)
     {
-        await SendTextAsync(
-            HttpMethod.Post,
+        return _transport.PostAsync(
             "api/auth/logout",
             token,
             body: null,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<T> SendAsync<T>(
-        HttpMethod method,
-        string path,
-        string? token,
-        object? body,
-        CancellationToken cancellationToken)
-    {
-        string content = await SendTextAsync(
-            method,
-            path,
-            token,
-            body,
-            cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            throw InvalidResponse();
-        }
-
-        try
-        {
-            return JsonSerializer.Deserialize<T>(content, JsonOptions)
-                ?? throw InvalidResponse();
-        }
-        catch (JsonException exception)
-        {
-            throw InvalidResponse(exception);
-        }
-    }
-
-    private async Task<string> SendTextAsync(
-        HttpMethod method,
-        string path,
-        string? token,
-        object? body,
-        CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(
-            method,
-            new Uri(_serverAddress, path));
-        if (body is not null)
-        {
-            request.Content = new StringContent(
-                JsonSerializer.Serialize(body, JsonOptions),
-                Encoding.UTF8,
-                "application/json");
-        }
-
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            request.Headers.Authorization =
-                new AuthenticationHeaderValue("Bearer", token);
-        }
-
-        try
-        {
-            using HttpResponseMessage response = await _httpClient.SendAsync(
-                request,
-                cancellationToken).ConfigureAwait(false);
-            string content = await response.Content.ReadAsStringAsync(
-                cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw CreateError(response.StatusCode, content);
-            }
-
-            return content;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (TaskCanceledException exception)
-        {
-            throw new AuthApiException(
-                statusCode: null,
-                "Сервер не ответил вовремя. Повторите попытку.",
-                exception);
-        }
-        catch (HttpRequestException exception)
-        {
-            throw new AuthApiException(
-                statusCode: null,
-                "Не удалось подключиться к серверу.",
-                exception);
-        }
-    }
-
-    private static AuthApiException CreateError(
-        HttpStatusCode statusCode,
-        string content)
-    {
-        string message = statusCode switch
-        {
-            HttpStatusCode.Unauthorized =>
-                "Сессия недействительна или введены неверные учётные данные.",
-            HttpStatusCode.Conflict =>
-                "Пользователь с таким логином уже существует.",
-            _ => $"Ошибка сервера: HTTP {(int)statusCode}."
-        };
-
-        try
-        {
-            ApiErrorResponse? error =
-                JsonSerializer.Deserialize<ApiErrorResponse>(content, JsonOptions);
-            if (!string.IsNullOrWhiteSpace(error?.Error))
-            {
-                message = error.Error.Trim();
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return new AuthApiException(statusCode, message);
+            cancellationToken);
     }
 
     private static AuthUserResponse ValidateUser(AuthUserResponse? user)
@@ -209,11 +77,10 @@ public sealed class AuthApiClient : IAuthApiClient
         return user;
     }
 
-    private static AuthApiException InvalidResponse(Exception? innerException = null)
+    private static ApiException InvalidResponse()
     {
-        return new AuthApiException(
+        return new ApiException(
             statusCode: null,
-            "Сервер вернул некорректный ответ.",
-            innerException);
+            "Сервер вернул некорректный ответ.");
     }
 }

@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Messenger.Contracts.Delivery;
+using Messenger.Contracts.Rooms;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;
 using Messenger.Server.WebSockets;

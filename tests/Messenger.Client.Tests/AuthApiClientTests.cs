@@ -48,7 +48,7 @@ public sealed class AuthApiClientTests
         using var httpClient = new HttpClient(handler);
         var client = new AuthApiClient(httpClient);
 
-        AuthApiException exception = await Assert.ThrowsAsync<AuthApiException>(
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
             () => client.RegisterAsync("alice", "StrongPassword1"));
 
         Assert.Equal(HttpStatusCode.Conflict, exception.StatusCode);
@@ -102,7 +102,7 @@ public sealed class AuthApiClientTests
         using var httpClient = new HttpClient(handler);
         var client = new AuthApiClient(httpClient);
 
-        AuthApiException exception = await Assert.ThrowsAsync<AuthApiException>(
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
             () => client.LoginAsync("alice", "StrongPassword1"));
 
         Assert.Null(exception.StatusCode);
@@ -118,7 +118,7 @@ public sealed class AuthApiClientTests
         using var httpClient = new HttpClient(handler);
         var client = new AuthApiClient(httpClient);
 
-        AuthApiException exception = await Assert.ThrowsAsync<AuthApiException>(
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
             () => client.LoginAsync("alice", "StrongPassword1"));
 
         Assert.Null(exception.StatusCode);
@@ -159,7 +159,7 @@ public sealed class AuthApiClientTests
         using var httpClient = new HttpClient(handler);
         var client = new AuthApiClient(httpClient);
 
-        AuthApiException exception = await Assert.ThrowsAsync<AuthApiException>(
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
             () => client.LoginAsync("alice", "StrongPassword1"));
 
         Assert.Null(exception.StatusCode);
@@ -177,7 +177,7 @@ public sealed class AuthApiClientTests
         using var httpClient = new HttpClient(handler);
         var client = new AuthApiClient(httpClient);
 
-        AuthApiException exception = await Assert.ThrowsAsync<AuthApiException>(
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
             () => client.GetCurrentUserAsync("expired-token"));
 
         Assert.Equal(HttpStatusCode.Unauthorized, exception.StatusCode);

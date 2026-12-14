@@ -1,3 +1,4 @@
+using Messenger.Contracts.Contacts;
 using Messenger.Server.Auth;
 using Messenger.Server.Persistence;
 using Microsoft.EntityFrameworkCore;

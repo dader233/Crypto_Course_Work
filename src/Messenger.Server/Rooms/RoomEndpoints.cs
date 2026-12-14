@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Messenger.Contracts.Rooms;
 
 namespace Messenger.Server.Rooms;
 

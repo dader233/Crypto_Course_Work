@@ -17,8 +17,12 @@ public partial class App : Application
             Timeout = TimeSpan.FromSeconds(15)
         };
         var apiClient = new AuthApiClient(_httpClient);
+        var messengerApiClient = new MessengerApiClient(_httpClient);
         var sessionStore = new SessionStore();
-        var viewModel = new AuthViewModel(apiClient, sessionStore);
+        var viewModel = new MainViewModel(
+            apiClient,
+            messengerApiClient,
+            sessionStore);
         var window = new MainWindow(viewModel);
         MainWindow = window;
         window.Show();

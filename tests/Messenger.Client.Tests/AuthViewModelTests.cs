@@ -113,7 +113,7 @@ public sealed class AuthViewModelTests
     {
         var api = new FakeAuthApiClient
         {
-            LoginHandler = (_, _) => throw new AuthApiException(
+            LoginHandler = (_, _) => throw new ApiException(
                 HttpStatusCode.Unauthorized,
                 "Неверный логин или пароль.")
         };
@@ -158,7 +158,7 @@ public sealed class AuthViewModelTests
         viewModel.Login = "alice";
         viewModel.Password = "StrongPassword1";
         await viewModel.LoginCommand.ExecuteAsync();
-        api.LogoutHandler = _ => throw new AuthApiException(
+        api.LogoutHandler = _ => throw new ApiException(
             statusCode: null,
             "Не удалось подключиться к серверу.");
 
@@ -181,7 +181,7 @@ public sealed class AuthViewModelTests
         viewModel.Login = "alice";
         viewModel.Password = "StrongPassword1";
         await viewModel.LoginCommand.ExecuteAsync();
-        api.LogoutHandler = _ => throw new AuthApiException(
+        api.LogoutHandler = _ => throw new ApiException(
             HttpStatusCode.Unauthorized,
             "Сессия недействительна.");
 

@@ -1,3 +1,4 @@
+using Messenger.Contracts.Contacts;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
 using Microsoft.EntityFrameworkCore;

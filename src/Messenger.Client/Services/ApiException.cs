@@ -2,7 +2,7 @@ using System.Net;
 
 namespace Messenger.Client.Services;
 
-public sealed class AuthApiException(
+public sealed class ApiException(
     HttpStatusCode? statusCode,
     string message,
     Exception? innerException = null)

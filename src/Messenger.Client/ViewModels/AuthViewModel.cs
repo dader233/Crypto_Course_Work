@@ -151,7 +151,7 @@ public sealed class AuthViewModel : ObservableObject
             StatusMessage =
                 $"Аккаунт @{response.Login} создан. Теперь войдите.";
         }
-        catch (AuthApiException exception)
+        catch (ApiException exception)
         {
             ErrorMessage = exception.Message;
         }
@@ -190,7 +190,7 @@ public sealed class AuthViewModel : ObservableObject
             StatusMessage = "Вход выполнен.";
             NotifySessionChanged();
         }
-        catch (AuthApiException exception)
+        catch (ApiException exception)
         {
             ErrorMessage = exception.Message;
         }
@@ -220,12 +220,12 @@ public sealed class AuthViewModel : ObservableObject
             await _api.LogoutAsync(session.Token);
             FinishLocalLogout("Сессия завершена.");
         }
-        catch (AuthApiException exception)
+        catch (ApiException exception)
             when (exception.StatusCode == HttpStatusCode.Unauthorized)
         {
             FinishLocalLogout("Сессия уже завершена.");
         }
-        catch (AuthApiException)
+        catch (ApiException)
         {
             FinishLocalLogout(
                 "Локальная сессия завершена. Сервер не подтвердил отзыв.");

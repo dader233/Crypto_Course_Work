@@ -1,4 +1,5 @@
 using Messenger.Contracts.Delivery;
+using Messenger.Contracts.Rooms;
 using Messenger.Server.Broker;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;

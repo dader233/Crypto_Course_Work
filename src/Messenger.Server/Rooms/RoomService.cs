@@ -1,3 +1,4 @@
+using Messenger.Contracts.Rooms;
 using Messenger.Server.Broker;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;

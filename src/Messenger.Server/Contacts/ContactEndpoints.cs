@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Messenger.Contracts.Contacts;
 
 namespace Messenger.Server.Contacts;
 

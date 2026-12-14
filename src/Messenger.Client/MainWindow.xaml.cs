@@ -5,7 +5,7 @@ namespace Messenger.Client;
 
 public partial class MainWindow : Window
 {
-    public MainWindow(AuthViewModel viewModel)
+    public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
         DataContext = viewModel;
