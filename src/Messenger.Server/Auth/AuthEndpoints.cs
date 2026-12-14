@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Messenger.Contracts.Auth;
 using Messenger.Server.Security;
 using Messenger.Server.WebSockets;
 

@@ -2,59 +2,186 @@
     x:Class="Messenger.Client.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Messenger — регистрация и сессии"
-    Width="620"
-    Height="560"
-    MinWidth="500"
-    MinHeight="480">
-    <Grid Margin="16">
+    xmlns:behaviors="clr-namespace:Messenger.Client.Behaviors"
+    Title="Messenger — вход и регистрация"
+    Width="540"
+    Height="580"
+    MinWidth="460"
+    MinHeight="520"
+    WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibility" />
+    </Window.Resources>
+
+    <Grid Margin="32">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="110" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
 
-        <TextBlock Grid.Row="0" Text="Адрес сервера" VerticalAlignment="Center" />
-        <TextBox Grid.Row="0" Grid.Column="1" x:Name="ServerUrlBox"
-                 Margin="0,4" Text="http://127.0.0.1:5080" />
-
-        <TextBlock Grid.Row="1" Text="Логин" VerticalAlignment="Center" />
-        <TextBox Grid.Row="1" Grid.Column="1" x:Name="LoginBox"
-                 Margin="0,4" Text="student" />
-
-        <TextBlock Grid.Row="2" Text="Пароль" VerticalAlignment="Center" />
-        <PasswordBox Grid.Row="2" Grid.Column="1" x:Name="PasswordBox"
-                     Margin="0,4" Password="StrongPassword1" />
-
-        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal">
-            <Button x:Name="RegisterButton" Content="Регистрация"
-                    Margin="0,8,8,8" Padding="14,6" Click="RegisterButton_Click" />
-            <Button x:Name="LoginButton" Content="Войти"
-                    Margin="0,8,8,8" Padding="14,6" Click="LoginButton_Click" />
-            <Button x:Name="MeButton" Content="Кто я"
-                    Margin="0,8,8,8" Padding="14,6" Click="MeButton_Click" />
-            <Button x:Name="LogoutButton" Content="Выйти"
-                    Margin="0,8,8,8" Padding="14,6" Click="LogoutButton_Click" />
+        <StackPanel Grid.Row="0" Margin="0,0,0,20">
+            <TextBlock
+                FontSize="26"
+                FontWeight="SemiBold"
+                Text="Messenger" />
+            <TextBlock
+                Margin="0,4,0,0"
+                Foreground="#666666"
+                Text="Защищённый обмен сообщениями" />
         </StackPanel>
 
-        <TextBlock Grid.Row="4" Grid.ColumnSpan="2" Text="Токен текущей сессии" />
-        <TextBox Grid.Row="5" Grid.ColumnSpan="2" x:Name="TokenBox"
-                 Margin="0,4,0,8" IsReadOnly="True" TextWrapping="Wrap"
-                 MinHeight="48" VerticalScrollBarVisibility="Auto" />
+        <Grid Grid.Row="1">
+            <StackPanel
+                MaxWidth="380"
+                VerticalAlignment="Center"
+                Visibility="{Binding IsNotAuthenticated, Converter={StaticResource BooleanToVisibility}}">
+                <StackPanel Visibility="{Binding IsLoginView, Converter={StaticResource BooleanToVisibility}}">
+                    <TextBlock
+                        Margin="0,0,0,18"
+                        FontSize="22"
+                        FontWeight="SemiBold"
+                        Text="Вход" />
 
-        <DockPanel Grid.Row="6" Grid.ColumnSpan="2">
-            <TextBlock DockPanel.Dock="Top" Text="Ответ сервера" />
-            <TextBox x:Name="ResultBox" Margin="0,4,0,0" IsReadOnly="True"
-                     TextWrapping="Wrap" AcceptsReturn="True"
-                     VerticalScrollBarVisibility="Auto" />
-        </DockPanel>
+                    <TextBlock Margin="0,0,0,5" Text="Имя пользователя" />
+                    <TextBox
+                        Margin="0,0,0,14"
+                        Padding="8,7"
+                        IsEnabled="{Binding IsNotBusy}"
+                        Text="{Binding Login, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <TextBlock Margin="0,0,0,5" Text="Пароль" />
+                    <PasswordBox
+                        Margin="0,0,0,20"
+                        Padding="8,7"
+                        behaviors:PasswordBoxBinding.BindPassword="True"
+                        behaviors:PasswordBoxBinding.BoundPassword="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        IsEnabled="{Binding IsNotBusy}" />
+
+                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal">
+                        <Button
+                            MinWidth="140"
+                            Margin="0,0,6,0"
+                            Padding="18,8"
+                            Command="{Binding LoginCommand}"
+                            Content="Войти"
+                            IsDefault="True" />
+                        <Button
+                            MinWidth="140"
+                            Margin="6,0,0,0"
+                            Padding="18,8"
+                            Command="{Binding ShowRegistrationCommand}"
+                            Content="Создать аккаунт" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Visibility="{Binding IsRegistrationView, Converter={StaticResource BooleanToVisibility}}">
+                    <TextBlock
+                        Margin="0,0,0,18"
+                        FontSize="22"
+                        FontWeight="SemiBold"
+                        Text="Регистрация" />
+
+                    <TextBlock Margin="0,0,0,5" Text="Имя пользователя" />
+                    <TextBox
+                        Margin="0,0,0,14"
+                        Padding="8,7"
+                        IsEnabled="{Binding IsNotBusy}"
+                        Text="{Binding Login, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <TextBlock Margin="0,0,0,5" Text="Пароль" />
+                    <PasswordBox
+                        Margin="0,0,0,14"
+                        Padding="8,7"
+                        behaviors:PasswordBoxBinding.BindPassword="True"
+                        behaviors:PasswordBoxBinding.BoundPassword="{Binding Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        IsEnabled="{Binding IsNotBusy}" />
+
+                    <TextBlock Margin="0,0,0,5" Text="Подтверждение пароля" />
+                    <PasswordBox
+                        Margin="0,0,0,20"
+                        Padding="8,7"
+                        behaviors:PasswordBoxBinding.BindPassword="True"
+                        behaviors:PasswordBoxBinding.BoundPassword="{Binding PasswordConfirmation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        IsEnabled="{Binding IsNotBusy}" />
+
+                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal">
+                        <Button
+                            MinWidth="130"
+                            Margin="0,0,6,0"
+                            Padding="16,8"
+                            Command="{Binding ShowLoginCommand}"
+                            Content="Ко входу" />
+                        <Button
+                            MinWidth="150"
+                            Margin="6,0,0,0"
+                            Padding="16,8"
+                            Command="{Binding RegisterCommand}"
+                            Content="Зарегистрироваться"
+                            IsDefault="True" />
+                    </StackPanel>
+                </StackPanel>
+
+                <ProgressBar
+                    Height="4"
+                    Margin="0,18,0,0"
+                    IsIndeterminate="True"
+                    Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibility}}" />
+                <TextBlock
+                    Margin="0,14,0,0"
+                    Foreground="#B42318"
+                    Text="{Binding ErrorMessage}"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    Margin="0,8,0,0"
+                    Foreground="#216E4E"
+                    Text="{Binding StatusMessage}"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+
+            <StackPanel
+                MaxWidth="380"
+                VerticalAlignment="Center"
+                Visibility="{Binding IsAuthenticated, Converter={StaticResource BooleanToVisibility}}">
+                <TextBlock
+                    FontSize="20"
+                    FontWeight="SemiBold"
+                    Text="{Binding CurrentUserLabel}"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    Margin="0,8,0,20"
+                    Foreground="#666666"
+                    Text="Сессия активна. Контакты и комнаты появятся в следующих экранах."
+                    TextWrapping="Wrap" />
+                <Button
+                    HorizontalAlignment="Left"
+                    Padding="18,8"
+                    Command="{Binding LogoutCommand}"
+                    Content="Выйти" />
+                <ProgressBar
+                    Height="4"
+                    Margin="0,18,0,0"
+                    IsIndeterminate="True"
+                    Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibility}}" />
+                <TextBlock
+                    Margin="0,14,0,0"
+                    Foreground="#B42318"
+                    Text="{Binding ErrorMessage}"
+                    TextWrapping="Wrap" />
+                <TextBlock
+                    Margin="0,8,0,0"
+                    Foreground="#216E4E"
+                    Text="{Binding StatusMessage}"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
+
+        <TextBlock
+            Grid.Row="2"
+            Margin="0,8,0,0"
+            FontSize="12"
+            Foreground="#777777"
+            Text="Пароль не сохраняется и не отображается на экране."
+            TextWrapping="Wrap" />
     </Grid>
 </Window>
