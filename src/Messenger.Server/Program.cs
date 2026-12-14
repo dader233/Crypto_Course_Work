@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using Messenger.Server.Auth;
+using Messenger.Server.Broker;
 using Messenger.Server.Contacts;
+using Messenger.Server.Delivery;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;
 using Messenger.Server.Security;
@@ -21,6 +23,10 @@ builder.Services.AddSingleton<PasswordHasher>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<ContactService>();
 builder.Services.AddScoped<RoomService>();
+builder.Services.Configure<RabbitMqOptions>(
+    builder.Configuration.GetSection(RabbitMqOptions.SectionName));
+builder.Services.AddSingleton<RabbitMqPublisher>();
+builder.Services.AddScoped<EncryptedDeliveryService>();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services
@@ -76,6 +82,7 @@ app.UseAuthorization();
 app.MapAuthEndpoints();
 app.MapContactEndpoints();
 app.MapRoomEndpoints();
+app.MapDeliveryEndpoints();
 
 await app.RunAsync();
 

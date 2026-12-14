@@ -162,6 +162,9 @@ public static class RoomEndpoints
             RoomResultStatus.Forbidden => Results.Json(
                 new { error = result.Error },
                 statusCode: StatusCodes.Status403Forbidden),
+            RoomResultStatus.Unavailable => Results.Json(
+                new { error = result.Error },
+                statusCode: StatusCodes.Status503ServiceUnavailable),
             _ => Results.BadRequest(new { error = result.Error })
         };
     }

@@ -33,7 +33,8 @@ public enum RoomResultStatus
     InvalidInput,
     NotFound,
     Conflict,
-    Forbidden
+    Forbidden,
+    Unavailable
 }
 
 public sealed record RoomResult<T>(

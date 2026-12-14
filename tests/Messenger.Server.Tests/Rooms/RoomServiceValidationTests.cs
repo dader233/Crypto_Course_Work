@@ -1,7 +1,10 @@
 using Messenger.Contracts.Rooms;
+using Messenger.Server.Broker;
 using Messenger.Server.Persistence;
 using Messenger.Server.Rooms;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Messenger.Server.Tests.Rooms;
 
@@ -14,7 +17,11 @@ public sealed class RoomServiceValidationTests
     public async Task CreateAsync_RejectsInvalidPublicKeyBeforeDatabaseAccess()
     {
         await using MessengerDbContext database = CreateContext();
-        var service = new RoomService(database);
+        await using RabbitMqPublisher publisher = CreatePublisher();
+        var service = new RoomService(
+            database,
+            publisher,
+            NullLogger<RoomService>.Instance);
 
         RoomResult<RoomResponse> result = await service.CreateAsync(
             Guid.NewGuid(),
@@ -33,7 +40,11 @@ public sealed class RoomServiceValidationTests
     public async Task JoinAsync_RejectsInvalidPublicKeyBeforeDatabaseAccess()
     {
         await using MessengerDbContext database = CreateContext();
-        var service = new RoomService(database);
+        await using RabbitMqPublisher publisher = CreatePublisher();
+        var service = new RoomService(
+            database,
+            publisher,
+            NullLogger<RoomService>.Instance);
 
         RoomResult<RoomResponse> result = await service.JoinAsync(
             Guid.NewGuid(),
@@ -50,5 +61,12 @@ public sealed class RoomServiceValidationTests
             .UseNpgsql(TestConnectionString)
             .Options;
         return new MessengerDbContext(options);
+    }
+
+    private static RabbitMqPublisher CreatePublisher()
+    {
+        return new RabbitMqPublisher(
+            Options.Create(new RabbitMqOptions()),
+            NullLogger<RabbitMqPublisher>.Instance);
     }
 }

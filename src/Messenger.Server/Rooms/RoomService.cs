@@ -1,10 +1,14 @@
+using Messenger.Server.Broker;
 using Messenger.Server.Contacts;
 using Messenger.Server.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace Messenger.Server.Rooms;
 
-public sealed class RoomService(MessengerDbContext database)
+public sealed class RoomService(
+    MessengerDbContext database,
+    RabbitMqPublisher publisher,
+    ILogger<RoomService> logger)
 {
     public async Task<RoomResult<RoomResponse>> CreateAsync(
         Guid creatorId,
@@ -179,8 +183,12 @@ public sealed class RoomService(MessengerDbContext database)
         Guid roomId,
         CancellationToken cancellationToken)
     {
-        Room? room = await database.Rooms
-            .SingleOrDefaultAsync(item => item.Id == roomId, cancellationToken);
+        await using var transaction =
+            await database.Database.BeginTransactionAsync(cancellationToken);
+        Room? room = await RoomRowLock.FindAsync(
+            database,
+            roomId,
+            cancellationToken);
         if (room is null)
         {
             return NotFound<RoomResponse>("Комната не найдена.");
@@ -197,12 +205,29 @@ public sealed class RoomService(MessengerDbContext database)
         try
         {
             await database.SaveChangesAsync(cancellationToken);
+            await publisher.DeleteRoomQueuesAsync(
+                room.Id,
+                room.CreatorId,
+                room.PartnerId,
+                cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return Success(ToResponse(room));
         }
         catch (DbUpdateConcurrencyException)
         {
             return Conflict<RoomResponse>(
                 "Комната уже изменена другим запросом. Обновите её состояние.");
+        }
+        catch (RabbitMqUnavailableException exception)
+        {
+            logger.LogWarning(
+                exception,
+                "Не удалось закрыть комнату {RoomId}: очередь не очищена.",
+                room.Id);
+            return new RoomResult<RoomResponse>(
+                RoomResultStatus.Unavailable,
+                default,
+                "Брокер сообщений недоступен. Повторите закрытие комнаты.");
         }
     }
 
