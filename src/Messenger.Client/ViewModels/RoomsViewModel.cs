@@ -6,6 +6,7 @@ using Messenger.Client.Services;
 using Messenger.Contracts.Contacts;
 using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
+using Microsoft.Win32;
 
 namespace Messenger.Client.ViewModels;
 
@@ -13,6 +14,8 @@ public sealed class RoomsViewModel : ObservableObject
 {
     private readonly IMessengerApiClient _api;
     private readonly RoomCryptoService _crypto;
+    private readonly FileTransferService _fileTransfer;
+    private readonly Func<string?> _pickFile;
     private readonly SessionStore _sessionStore;
     private RoomItem? _selectedActiveRoom;
     private PendingRoomItem? _selectedPendingRoom;
@@ -26,15 +29,25 @@ public sealed class RoomsViewModel : ObservableObject
     private string _errorMessage = string.Empty;
     private string _statusMessage = string.Empty;
     private bool _isBusy;
+    private bool _isFileTransferActive;
+    private int _fileProgressValue;
+    private int _fileProgressMaximum = 1;
+    private string _fileTransferStatus = string.Empty;
+    private CancellationTokenSource? _fileCancellation;
+    private int _fileTransferGeneration;
+    private int _activeFileTransferGeneration;
 
     public RoomsViewModel(
         IMessengerApiClient api,
         SessionStore sessionStore,
-        RoomCryptoService crypto)
+        RoomCryptoService crypto,
+        Func<string?>? pickFile = null)
     {
         _api = api;
         _sessionStore = sessionStore;
         _crypto = crypto;
+        _fileTransfer = new FileTransferService(api, crypto);
+        _pickFile = pickFile ?? PickFileWithDialog;
         RefreshCommand = new AsyncRelayCommand(
             RefreshAsync,
             HandleUnexpectedError,
@@ -70,6 +83,15 @@ public sealed class RoomsViewModel : ObservableObject
                 && HasToken
                 && SelectedActiveRoom is { IsCurrentUserConnected: true }
                 && !string.IsNullOrWhiteSpace(MessageText));
+        AttachFileCommand = new AsyncRelayCommand(
+            AttachFileAsync,
+            HandleUnexpectedError,
+            () => !IsBusy
+                && HasToken
+                && SelectedActiveRoom is { IsCurrentUserConnected: true });
+        CancelFileCommand = new RelayCommand(
+            CancelFile,
+            () => IsFileTransferActive);
     }
 
     public ObservableCollection<ContactResponse> AcceptedContacts { get; } = [];
@@ -232,6 +254,36 @@ public sealed class RoomsViewModel : ObservableObject
 
     public bool IsNotBusy => !IsBusy;
 
+    public bool IsFileTransferActive
+    {
+        get => _isFileTransferActive;
+        private set
+        {
+            if (SetProperty(ref _isFileTransferActive, value))
+            {
+                RaiseCommandStates();
+            }
+        }
+    }
+
+    public int FileProgressValue
+    {
+        get => _fileProgressValue;
+        private set => SetProperty(ref _fileProgressValue, value);
+    }
+
+    public int FileProgressMaximum
+    {
+        get => _fileProgressMaximum;
+        private set => SetProperty(ref _fileProgressMaximum, value);
+    }
+
+    public string FileTransferStatus
+    {
+        get => _fileTransferStatus;
+        private set => SetProperty(ref _fileTransferStatus, value);
+    }
+
     public string AccountLabel =>
         _sessionStore.Current is { } session
             ? $"Вы вошли как @{session.User.Login}."
@@ -251,6 +303,10 @@ public sealed class RoomsViewModel : ObservableObject
 
     public AsyncRelayCommand SendTextCommand { get; }
 
+    public AsyncRelayCommand AttachFileCommand { get; }
+
+    public RelayCommand CancelFileCommand { get; }
+
     public void RefreshSessionLabel()
     {
         OnPropertyChanged(nameof(AccountLabel));
@@ -259,6 +315,10 @@ public sealed class RoomsViewModel : ObservableObject
 
     public void Clear()
     {
+        Interlocked.Increment(ref _fileTransferGeneration);
+        CancellationTokenSource? activeTransfer = _fileCancellation;
+        _fileCancellation = null;
+        activeTransfer?.Cancel();
         _crypto.Clear();
         AcceptedContacts.Clear();
         ActiveRooms.Clear();
@@ -269,6 +329,10 @@ public sealed class RoomsViewModel : ObservableObject
         MessageText = string.Empty;
         ErrorMessage = string.Empty;
         StatusMessage = string.Empty;
+        IsFileTransferActive = false;
+        FileProgressValue = 0;
+        FileProgressMaximum = 1;
+        FileTransferStatus = string.Empty;
         RefreshSessionLabel();
     }
 
@@ -466,7 +530,7 @@ public sealed class RoomsViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            EncryptedTextPayload encrypted = _crypto.EncryptText(
+            EncryptedPayload encrypted = _crypto.EncryptText(
                 room.RoomId,
                 room.Algorithm,
                 room.Mode,
@@ -515,6 +579,153 @@ public sealed class RoomsViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    private async Task AttachFileAsync()
+    {
+        RoomItem? room = SelectedActiveRoom;
+        string? token = _sessionStore.Current?.Token;
+        if (room is null || token is null)
+        {
+            return;
+        }
+
+        ClearMessages();
+        if (!room.IsCurrentUserConnected)
+        {
+            ErrorMessage = "Сначала подключитесь к комнате.";
+            return;
+        }
+
+        string? filePath = _pickFile();
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        int generation = Interlocked.Increment(ref _fileTransferGeneration);
+        _activeFileTransferGeneration = generation;
+        using var cancellation = new CancellationTokenSource();
+        _fileCancellation = cancellation;
+        IsBusy = true;
+        IsFileTransferActive = true;
+        FileProgressValue = 0;
+        FileProgressMaximum = 1;
+        FileTransferStatus = "Подготовка файла…";
+        try
+        {
+            var target = new FileTransferTarget(
+                room.RoomId,
+                room.Algorithm,
+                room.Mode,
+                room.Padding,
+                room.Rounds);
+            await _fileTransfer.SendFileAsync(
+                token,
+                target,
+                filePath,
+                new InlineProgress<FileTransferProgress>(UpdateFileProgress),
+                cancellation.Token);
+            if (_sessionStore.Current?.Token != token)
+            {
+                return;
+            }
+
+            ErrorMessage = string.Empty;
+            StatusMessage =
+                $"Файл отправлен: {FileProgressValue} из {FileProgressMaximum} фрагментов.";
+        }
+        catch (FileTransferCanceledException exception)
+        {
+            if (_sessionStore.Current?.Token == token)
+            {
+                FileProgressValue = exception.SentChunks;
+                FileProgressMaximum = exception.TotalChunks;
+                FileTransferStatus =
+                    $"Отменено: {exception.SentChunks} из {exception.TotalChunks}";
+                StatusMessage =
+                    $"Отправка файла отменена. Подтверждено сервером: {exception.SentChunks} из {exception.TotalChunks} фрагментов.";
+            }
+        }
+        catch (FileTransferFailedException exception)
+        {
+            if (_sessionStore.Current?.Token == token)
+            {
+                FileProgressValue = exception.SentChunks;
+                FileProgressMaximum = exception.TotalChunks;
+                string reason = exception.InnerException is ApiException apiError
+                    ? apiError.Message
+                    : "ошибка обработки файла.";
+                ErrorMessage =
+                    $"Отправка файла прервана после {exception.SentChunks} из {exception.TotalChunks} подтверждённых фрагментов: {reason}";
+            }
+        }
+        catch (SessionKeyUnavailableException exception)
+        {
+            SetErrorIfCurrent(token, exception.Message);
+        }
+        catch (ApiException exception)
+        {
+            SetErrorIfCurrent(token, exception.Message);
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or ArgumentException
+                or InvalidDataException
+                or CryptographicException)
+        {
+            SetErrorIfCurrent(
+                token,
+                "Не удалось прочитать или зашифровать выбранный файл.");
+        }
+        catch (OperationCanceledException)
+        {
+            if (_sessionStore.Current?.Token == token)
+            {
+                StatusMessage = "Отправка файла отменена.";
+            }
+        }
+        finally
+        {
+            if (_activeFileTransferGeneration == generation)
+            {
+                _fileCancellation = null;
+                IsFileTransferActive = false;
+            }
+
+            IsBusy = false;
+        }
+    }
+
+    private void CancelFile()
+    {
+        if (!IsFileTransferActive || _fileCancellation is null)
+        {
+            return;
+        }
+
+        FileTransferStatus = "Отмена…";
+        _fileCancellation.Cancel();
+    }
+
+    private void UpdateFileProgress(FileTransferProgress progress)
+    {
+        FileProgressValue = progress.SentChunks;
+        FileProgressMaximum = progress.TotalChunks;
+        FileTransferStatus =
+            $"Обработка файла: {progress.SentChunks} из {progress.TotalChunks}";
+    }
+
+    private static string? PickFileWithDialog()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Выберите файл",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        return dialog.ShowDialog() == true ? dialog.FileName : null;
     }
 
     private async Task ExecuteAndRefreshAsync(
@@ -682,5 +893,15 @@ public sealed class RoomsViewModel : ObservableObject
         DisconnectCommand.RaiseCanExecuteChanged();
         CloseRoomCommand.RaiseCanExecuteChanged();
         SendTextCommand.RaiseCanExecuteChanged();
+        AttachFileCommand.RaiseCanExecuteChanged();
+        CancelFileCommand.RaiseCanExecuteChanged();
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value)
+        {
+            report(value);
+        }
     }
 }

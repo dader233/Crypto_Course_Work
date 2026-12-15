@@ -29,6 +29,14 @@ internal sealed class FakeMessengerApiClient : IMessengerApiClient
 
     public Func<string, Guid, JoinRoomRequest, Task<RoomResponse>>? JoinRoomHandler { get; set; }
 
+    public Func<
+        string,
+        Guid,
+        PublishEncryptedChunkRequest,
+        CancellationToken,
+        Task<PublishEncryptedChunkResponse>>? PublishHandler
+    { get; set; }
+
     public Task<IReadOnlyList<ContactResponse>> GetContactsAsync(
         string token,
         CancellationToken cancellationToken = default)
@@ -174,17 +182,26 @@ internal sealed class FakeMessengerApiClient : IMessengerApiClient
         return Task.FromResult(room);
     }
 
-    public Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
+    public async Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
         string token,
         Guid roomId,
         PublishEncryptedChunkRequest request,
         CancellationToken cancellationToken = default)
     {
         Calls.Add($"publish:{roomId:D}");
+        if (PublishHandler is not null)
+        {
+            return await PublishHandler(
+                token,
+                roomId,
+                request,
+                cancellationToken);
+        }
+
         PublishedChunks.Add(request);
-        return Task.FromResult(new PublishEncryptedChunkResponse(
+        return new PublishEncryptedChunkResponse(
             request.MessageId,
-            "queued"));
+            "queued");
     }
 
     private RoomResponse SetConnected(Guid roomId, bool connected)

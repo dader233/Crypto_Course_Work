@@ -299,7 +299,7 @@ public sealed class RoomCryptoServiceTests
         RoomResponse active = await partnerCrypto.JoinRoomAsync("partner", pending);
         creatorCrypto.TrySyncActiveRoom(active);
 
-        EncryptedTextPayload encrypted = creatorCrypto.EncryptText(
+        EncryptedPayload encrypted = creatorCrypto.EncryptText(
             pending.RoomId,
             RoomAlgorithm.Magenta,
             RoomCipherMode.Cbc,
@@ -341,7 +341,7 @@ public sealed class RoomCryptoServiceTests
         Assert.True(creatorCrypto.HasSessionKey(pending.RoomId));
         Assert.True(partnerCrypto.HasSessionKey(pending.RoomId));
 
-        EncryptedTextPayload fromCreator = creatorCrypto.EncryptText(
+        EncryptedPayload fromCreator = creatorCrypto.EncryptText(
             pending.RoomId,
             algorithm,
             mode,
@@ -360,7 +360,7 @@ public sealed class RoomCryptoServiceTests
                 fromCreator.Ciphertext,
                 pending.Rounds));
 
-        EncryptedTextPayload fromPartner = partnerCrypto.EncryptText(
+        EncryptedPayload fromPartner = partnerCrypto.EncryptText(
             pending.RoomId,
             algorithm,
             mode,

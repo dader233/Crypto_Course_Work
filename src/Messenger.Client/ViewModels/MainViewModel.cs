@@ -93,16 +93,30 @@ public sealed class MainViewModel : ObservableObject
 
     private async Task RefreshRoomsWhenReadyAsync(string token)
     {
-        while (Rooms.IsBusy)
+        while (true)
         {
-            await Task.Delay(25);
-        }
+            if (_sessionStore.Current?.Token != token)
+            {
+                return;
+            }
 
-        if (_sessionStore.Current?.Token == token
-            && Auth.IsAuthenticated
-            && !_showContacts)
-        {
-            Rooms.RefreshCommand.Execute(null);
+            while (Rooms.IsBusy || !Rooms.RefreshCommand.CanExecute(null))
+            {
+                await Task.Delay(25);
+            }
+
+            if (_sessionStore.Current?.Token != token
+                || !Auth.IsAuthenticated
+                || _showContacts)
+            {
+                return;
+            }
+
+            if (Rooms.RefreshCommand.CanExecute(null))
+            {
+                Rooms.RefreshCommand.Execute(null);
+                return;
+            }
         }
     }
 
@@ -119,16 +133,30 @@ public sealed class MainViewModel : ObservableObject
 
     private async Task RefreshContactsWhenReadyAsync(string token)
     {
-        while (Contacts.IsBusy)
+        while (true)
         {
-            await Task.Delay(25);
-        }
+            if (_sessionStore.Current?.Token != token)
+            {
+                return;
+            }
 
-        if (_sessionStore.Current?.Token == token
-            && Auth.IsAuthenticated
-            && _showContacts)
-        {
-            Contacts.RefreshCommand.Execute(null);
+            while (Contacts.IsBusy || !Contacts.RefreshCommand.CanExecute(null))
+            {
+                await Task.Delay(25);
+            }
+
+            if (_sessionStore.Current?.Token != token
+                || !Auth.IsAuthenticated
+                || !_showContacts)
+            {
+                return;
+            }
+
+            if (Contacts.RefreshCommand.CanExecute(null))
+            {
+                Contacts.RefreshCommand.Execute(null);
+                return;
+            }
         }
     }
 

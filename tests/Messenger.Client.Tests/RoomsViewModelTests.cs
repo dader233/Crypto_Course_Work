@@ -244,9 +244,20 @@ public sealed class RoomsViewModelTests
         };
         var creatorStore = CreateSessionStore(creatorId, "creator");
         var partnerStore = CreateSessionStore(partnerId, "partner");
+        string selectedFile = Path.Combine(
+            Path.GetTempPath(),
+            $"messenger-room-file-{Guid.NewGuid():N}.txt");
+        byte[] fileContent = Enumerable.Range(0, 150)
+            .Select(value => (byte)value)
+            .ToArray();
+        await File.WriteAllBytesAsync(selectedFile, fileContent);
         using var creatorCrypto = new RoomCryptoService(api);
         using var partnerCrypto = new RoomCryptoService(api);
-        var creatorVm = new RoomsViewModel(api, creatorStore, creatorCrypto);
+        var creatorVm = new RoomsViewModel(
+            api,
+            creatorStore,
+            creatorCrypto,
+            pickFile: () => selectedFile);
         var partnerVm = new RoomsViewModel(api, partnerStore, partnerCrypto);
         await creatorVm.RefreshCommand.ExecuteAsync();
         creatorVm.SelectedPartner = creatorVm.AcceptedContacts.Single(
@@ -287,6 +298,42 @@ public sealed class RoomsViewModelTests
             request.Ciphertext));
         Assert.Equal(string.Empty, creatorVm.MessageText);
         Assert.Equal("Сообщение зашифровано и отправлено.", creatorVm.StatusMessage);
+
+        try
+        {
+            await creatorVm.AttachFileCommand.ExecuteAsync();
+
+            Assert.False(creatorVm.IsFileTransferActive);
+            Assert.Equal(1, creatorVm.FileProgressMaximum);
+            Assert.Equal(1, creatorVm.FileProgressValue);
+            Assert.Contains("Файл отправлен", creatorVm.StatusMessage);
+            PublishEncryptedChunkRequest fileRequest = api.PublishedChunks[^1];
+            Assert.Equal(EncryptedPayloadKind.FileChunk, fileRequest.Kind);
+            FileChunkPayload filePayload = partnerCrypto.DecryptFileChunk(
+                created.RoomId,
+                created.Algorithm,
+                created.Mode,
+                created.Padding,
+                created.Rounds,
+                fileRequest.InitializationVector,
+                fileRequest.Delta ?? [],
+                fileRequest.Ciphertext);
+            try
+            {
+                Assert.Equal(fileContent, filePayload.Data);
+                Assert.Equal("text/plain", filePayload.ContentType);
+                Assert.StartsWith("messenger-room-file-", filePayload.FileName);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(
+                    filePayload.Data);
+            }
+        }
+        finally
+        {
+            File.Delete(selectedFile);
+        }
 
         await creatorVm.CloseRoomCommand.ExecuteAsync();
         Assert.False(creatorCrypto.HasSessionKey(created.RoomId));

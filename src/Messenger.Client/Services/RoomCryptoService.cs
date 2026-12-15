@@ -5,7 +5,7 @@ using Messenger.Crypto;
 
 namespace Messenger.Client.Services;
 
-public sealed record EncryptedTextPayload(
+public sealed record EncryptedPayload(
     byte[] InitializationVector,
     byte[]? Delta,
     byte[] Ciphertext);
@@ -214,7 +214,7 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
         }
     }
 
-    public EncryptedTextPayload EncryptText(
+    public EncryptedPayload EncryptText(
         Guid roomId,
         RoomAlgorithm algorithm,
         RoomCipherMode mode,
@@ -227,23 +227,13 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
         byte[] plaintext = TextPayloadCodec.Serialize(text);
         try
         {
-            lock (_sync)
-            {
-                byte[] key = GetKeyOrThrow(roomId);
-                CipherTransform transform = CreateTransform(
-                    algorithm,
-                    mode,
-                    padding,
-                    key,
-                    rounds);
-                byte[] ciphertext = transform.Encrypt(plaintext);
-                return new EncryptedTextPayload(
-                    transform.IV.ToArray(),
-                    transform.Delta.Length == 0
-                        ? null
-                        : transform.Delta.ToArray(),
-                    ciphertext);
-            }
+            return EncryptSerialized(
+                roomId,
+                algorithm,
+                mode,
+                padding,
+                rounds,
+                plaintext);
         }
         finally
         {
@@ -262,23 +252,91 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
         int? rounds = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        byte[] plaintext;
-        lock (_sync)
-        {
-            byte[] key = GetKeyOrThrow(roomId);
-            IBlockCipher cipher = CreateCipher(algorithm, key, rounds);
-            var transform = new CipherTransform(
-                cipher,
-                MapMode(mode),
-                MapPadding(padding),
-                initializationVector,
-                delta);
-            plaintext = transform.Decrypt(ciphertext);
-        }
-
+        byte[] plaintext = DecryptSerialized(
+            roomId,
+            algorithm,
+            mode,
+            padding,
+            rounds,
+            initializationVector,
+            delta,
+            ciphertext);
         try
         {
             return TextPayloadCodec.Deserialize(plaintext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    public EncryptedPayload EncryptFileChunk(
+        Guid roomId,
+        RoomAlgorithm algorithm,
+        RoomCipherMode mode,
+        RoomPadding padding,
+        int? rounds,
+        Guid transferId,
+        string fileName,
+        string contentType,
+        long originalSize,
+        int fragmentIndex,
+        int fragmentCount,
+        byte[] data)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var payload = new FileChunkPayload(
+            "1",
+            "fileChunk",
+            transferId,
+            fileName,
+            contentType,
+            originalSize,
+            fragmentIndex,
+            fragmentCount,
+            data.Length,
+            data);
+        byte[] plaintext = FileChunkPayloadCodec.Serialize(payload);
+        try
+        {
+            return EncryptSerialized(
+                roomId,
+                algorithm,
+                mode,
+                padding,
+                rounds,
+                plaintext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    public FileChunkPayload DecryptFileChunk(
+        Guid roomId,
+        RoomAlgorithm algorithm,
+        RoomCipherMode mode,
+        RoomPadding padding,
+        int? rounds,
+        ReadOnlySpan<byte> initializationVector,
+        ReadOnlySpan<byte> delta,
+        ReadOnlySpan<byte> ciphertext)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        byte[] plaintext = DecryptSerialized(
+            roomId,
+            algorithm,
+            mode,
+            padding,
+            rounds,
+            initializationVector,
+            delta,
+            ciphertext);
+        try
+        {
+            return FileChunkPayloadCodec.Deserialize(plaintext);
         }
         finally
         {
@@ -353,12 +411,74 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
         }
     }
 
-    private byte[] GetKeyOrThrow(Guid roomId)
+    private EncryptedPayload EncryptSerialized(
+        Guid roomId,
+        RoomAlgorithm algorithm,
+        RoomCipherMode mode,
+        RoomPadding padding,
+        int? rounds,
+        byte[] plaintext)
     {
-        if (_rooms.TryGetValue(roomId, out KeyEntry? entry)
-            && entry.SessionKey is not null)
+        byte[] key = GetKeyCopyOrThrow(roomId);
+        try
         {
-            return entry.SessionKey;
+            CipherTransform transform = CreateTransform(
+                algorithm,
+                mode,
+                padding,
+                key,
+                rounds);
+            byte[] ciphertext = transform.Encrypt(plaintext);
+            return new EncryptedPayload(
+                transform.IV.ToArray(),
+                transform.Delta.Length == 0
+                    ? null
+                    : transform.Delta.ToArray(),
+                ciphertext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private byte[] DecryptSerialized(
+        Guid roomId,
+        RoomAlgorithm algorithm,
+        RoomCipherMode mode,
+        RoomPadding padding,
+        int? rounds,
+        ReadOnlySpan<byte> initializationVector,
+        ReadOnlySpan<byte> delta,
+        ReadOnlySpan<byte> ciphertext)
+    {
+        byte[] key = GetKeyCopyOrThrow(roomId);
+        try
+        {
+            IBlockCipher cipher = CreateCipher(algorithm, key, rounds);
+            var transform = new CipherTransform(
+                cipher,
+                MapMode(mode),
+                MapPadding(padding),
+                initializationVector,
+                delta);
+            return transform.Decrypt(ciphertext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private byte[] GetKeyCopyOrThrow(Guid roomId)
+    {
+        lock (_sync)
+        {
+            if (_rooms.TryGetValue(roomId, out KeyEntry? entry)
+                && entry.SessionKey is not null)
+            {
+                return entry.SessionKey.ToArray();
+            }
         }
 
         throw new SessionKeyUnavailableException(
