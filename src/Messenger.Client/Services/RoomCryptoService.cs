@@ -10,6 +10,12 @@ public sealed record EncryptedPayload(
     byte[]? Delta,
     byte[] Ciphertext);
 
+public sealed record RoomCryptoParameters(
+    RoomAlgorithm Algorithm,
+    RoomCipherMode Mode,
+    RoomPadding Padding,
+    int? Rounds);
+
 public sealed class SessionKeyUnavailableException(string message)
     : Exception(message);
 
@@ -77,7 +83,12 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
 
                 _rooms[response.RoomId] = new KeyEntry(
                     participant,
-                    null);
+                    null,
+                    new RoomCryptoParameters(
+                        response.Algorithm,
+                        response.Mode,
+                        response.Padding,
+                        response.Rounds));
                 stored = true;
             }
 
@@ -113,6 +124,7 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
                 existing?.Clear();
                 entry = new KeyEntry(
                     DiffieHellmanParticipant.CreateEphemeral(),
+                    null,
                     null);
                 _rooms[room.RoomId] = entry;
             }
@@ -140,7 +152,12 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
                 room.RoomId,
                 entry,
                 response.CreatorPublicKey,
-                response.KeySizeBytes);
+                response.KeySizeBytes,
+                new RoomCryptoParameters(
+                    response.Algorithm,
+                    response.Mode,
+                    response.Padding,
+                    response.Rounds));
         }
         catch (Exception exception) when (exception is CryptographicException or ArgumentException)
         {
@@ -166,7 +183,17 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
             if (!_rooms.TryGetValue(room.RoomId, out KeyEntry? entry)
                 || entry.Participant is null)
             {
-                return entry?.SessionKey is not null;
+                if (entry?.SessionKey is not null)
+                {
+                    entry.Parameters ??= new RoomCryptoParameters(
+                        room.Algorithm,
+                        room.Mode,
+                        room.Padding,
+                        room.Rounds);
+                    return true;
+                }
+
+                return false;
             }
 
             try
@@ -177,6 +204,11 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
                 entry.Participant.Dispose();
                 entry.Participant = null;
                 entry.SessionKey = key;
+                entry.Parameters = new RoomCryptoParameters(
+                    room.Algorithm,
+                    room.Mode,
+                    room.Padding,
+                    room.Rounds);
                 return true;
             }
             catch (Exception exception)
@@ -196,6 +228,25 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
             return _rooms.TryGetValue(roomId, out KeyEntry? entry)
                 && entry.SessionKey is not null;
         }
+    }
+
+    public bool TryGetParameters(
+        Guid roomId,
+        out RoomCryptoParameters parameters)
+    {
+        lock (_sync)
+        {
+            if (_rooms.TryGetValue(roomId, out KeyEntry? entry)
+                && entry.SessionKey is not null
+                && entry.Parameters is not null)
+            {
+                parameters = entry.Parameters;
+                return true;
+            }
+        }
+
+        parameters = null!;
+        return false;
     }
 
     public void RetainActiveSessionKeys(IEnumerable<Guid> activeRoomIds)
@@ -391,7 +442,8 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
         Guid roomId,
         KeyEntry entry,
         byte[] peerPublicKey,
-        int keySizeBytes)
+        int keySizeBytes,
+        RoomCryptoParameters parameters)
     {
         lock (_sync)
         {
@@ -408,6 +460,7 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
             current.Participant.Dispose();
             current.Participant = null;
             current.SessionKey = key;
+            current.Parameters = parameters;
         }
     }
 
@@ -541,16 +594,20 @@ public sealed class RoomCryptoService(IMessengerApiClient api) : IDisposable
 
     private sealed class KeyEntry(
         DiffieHellmanParticipant? participant,
-        byte[]? sessionKey)
+        byte[]? sessionKey,
+        RoomCryptoParameters? parameters)
     {
         public DiffieHellmanParticipant? Participant { get; set; } = participant;
 
         public byte[]? SessionKey { get; set; } = sessionKey;
 
+        public RoomCryptoParameters? Parameters { get; set; } = parameters;
+
         public void Clear()
         {
             Participant?.Dispose();
             Participant = null;
+            Parameters = null;
             if (SessionKey is not null)
             {
                 CryptographicOperations.ZeroMemory(SessionKey);

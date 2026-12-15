@@ -1,11 +1,16 @@
 using System.Collections.ObjectModel;
+using System.Data.Common;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
+using System.Threading;
+using Messenger.Client.LocalStorage;
 using Messenger.Client.Mvvm;
 using Messenger.Client.Services;
 using Messenger.Contracts.Contacts;
 using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Win32;
 
 namespace Messenger.Client.ViewModels;
@@ -17,7 +22,10 @@ public sealed class RoomsViewModel : ObservableObject
     private readonly FileTransferService _fileTransfer;
     private readonly Func<string?> _pickFile;
     private readonly SessionStore _sessionStore;
+    private readonly ClientSessionRuntime? _runtime;
+    private readonly SynchronizationContext? _uiContext;
     private RoomItem? _selectedActiveRoom;
+    private LocalMessageItem? _selectedMessage;
     private PendingRoomItem? _selectedPendingRoom;
     private ContactResponse? _selectedPartner;
     private RoomAlgorithm _selectedAlgorithm = RoomAlgorithm.Rc5;
@@ -33,19 +41,24 @@ public sealed class RoomsViewModel : ObservableObject
     private int _fileProgressValue;
     private int _fileProgressMaximum = 1;
     private string _fileTransferStatus = string.Empty;
+    private string _backgroundDeliveryStatus = string.Empty;
     private CancellationTokenSource? _fileCancellation;
     private int _fileTransferGeneration;
     private int _activeFileTransferGeneration;
+    private int _historyLoadGeneration;
 
     public RoomsViewModel(
         IMessengerApiClient api,
         SessionStore sessionStore,
         RoomCryptoService crypto,
+        ClientSessionRuntime? runtime = null,
         Func<string?>? pickFile = null)
     {
         _api = api;
         _sessionStore = sessionStore;
         _crypto = crypto;
+        _runtime = runtime;
+        _uiContext = SynchronizationContext.Current;
         _fileTransfer = new FileTransferService(api, crypto);
         _pickFile = pickFile ?? PickFileWithDialog;
         RefreshCommand = new AsyncRelayCommand(
@@ -92,6 +105,16 @@ public sealed class RoomsViewModel : ObservableObject
         CancelFileCommand = new RelayCommand(
             CancelFile,
             () => IsFileTransferActive);
+        SaveSelectedFileCommand = new AsyncRelayCommand(
+            SaveSelectedFileAsync,
+            HandleUnexpectedError,
+            () => SelectedMessage?.CanSave == true);
+        if (_runtime is not null)
+        {
+            _runtime.MessageStored += OnRuntimeMessageStored;
+            _runtime.FileProgress += OnRuntimeFileProgress;
+            _runtime.StatusChanged += OnRuntimeStatusChanged;
+        }
     }
 
     public ObservableCollection<ContactResponse> AcceptedContacts { get; } = [];
@@ -99,6 +122,8 @@ public sealed class RoomsViewModel : ObservableObject
     public ObservableCollection<RoomItem> ActiveRooms { get; } = [];
 
     public ObservableCollection<PendingRoomItem> PendingRooms { get; } = [];
+
+    public ObservableCollection<LocalMessageItem> SelectedRoomMessages { get; } = [];
 
     public IReadOnlyList<RoomParameterOption<RoomAlgorithm>> Algorithms { get; } =
     [
@@ -210,6 +235,19 @@ public sealed class RoomsViewModel : ObservableObject
             if (SetProperty(ref _selectedActiveRoom, value))
             {
                 RaiseCommandStates();
+                QueueHistoryReload();
+            }
+        }
+    }
+
+    public LocalMessageItem? SelectedMessage
+    {
+        get => _selectedMessage;
+        set
+        {
+            if (SetProperty(ref _selectedMessage, value))
+            {
+                SaveSelectedFileCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -236,6 +274,12 @@ public sealed class RoomsViewModel : ObservableObject
     {
         get => _statusMessage;
         private set => SetProperty(ref _statusMessage, value);
+    }
+
+    public string BackgroundDeliveryStatus
+    {
+        get => _backgroundDeliveryStatus;
+        private set => SetProperty(ref _backgroundDeliveryStatus, value);
     }
 
     public bool IsBusy
@@ -307,15 +351,23 @@ public sealed class RoomsViewModel : ObservableObject
 
     public RelayCommand CancelFileCommand { get; }
 
+    public AsyncRelayCommand SaveSelectedFileCommand { get; }
+
     public void RefreshSessionLabel()
     {
         OnPropertyChanged(nameof(AccountLabel));
         RaiseCommandStates();
     }
 
+    public void ReportBackgroundStatus(string status)
+    {
+        BackgroundDeliveryStatus = status;
+    }
+
     public void Clear()
     {
         Interlocked.Increment(ref _fileTransferGeneration);
+        Interlocked.Increment(ref _historyLoadGeneration);
         CancellationTokenSource? activeTransfer = _fileCancellation;
         _fileCancellation = null;
         activeTransfer?.Cancel();
@@ -323,9 +375,11 @@ public sealed class RoomsViewModel : ObservableObject
         AcceptedContacts.Clear();
         ActiveRooms.Clear();
         PendingRooms.Clear();
+        SelectedRoomMessages.Clear();
         SelectedPartner = null;
         SelectedPendingRoom = null;
         SelectedActiveRoom = null;
+        SelectedMessage = null;
         MessageText = string.Empty;
         ErrorMessage = string.Empty;
         StatusMessage = string.Empty;
@@ -333,6 +387,7 @@ public sealed class RoomsViewModel : ObservableObject
         FileProgressValue = 0;
         FileProgressMaximum = 1;
         FileTransferStatus = string.Empty;
+        BackgroundDeliveryStatus = string.Empty;
         RefreshSessionLabel();
     }
 
@@ -537,8 +592,9 @@ public sealed class RoomsViewModel : ObservableObject
                 room.Padding,
                 text,
                 room.Rounds);
+            Guid messageId = Guid.NewGuid();
             var request = new PublishEncryptedChunkRequest(
-                Guid.NewGuid(),
+                messageId,
                 EncryptedPayloadKind.Text,
                 TransferId: null,
                 FragmentIndex: 0,
@@ -554,9 +610,33 @@ public sealed class RoomsViewModel : ObservableObject
 
             MessageText = string.Empty;
             ErrorMessage = string.Empty;
-            StatusMessage = "Сообщение зашифровано и отправлено.";
+            string status = "Сообщение зашифровано и отправлено.";
+            if (_runtime is not null
+                && _sessionStore.Current is { } session)
+            {
+                try
+                {
+                    await _runtime.StoreOutgoingTextAsync(
+                        messageId,
+                        room.RoomId,
+                        session.User.UserId,
+                        text);
+                }
+                catch (Exception exception) when (
+                    exception is IOException or DbUpdateException)
+                {
+                    status =
+                        "Сообщение отправлено, но не сохранено в локальной истории.";
+                }
+            }
+
+            StatusMessage = status;
         }
         catch (SessionKeyUnavailableException exception)
+        {
+            SetErrorIfCurrent(token, exception.Message);
+        }
+        catch (InvalidOperationException exception)
         {
             SetErrorIfCurrent(token, exception.Message);
         }
@@ -620,7 +700,7 @@ public sealed class RoomsViewModel : ObservableObject
                 room.Mode,
                 room.Padding,
                 room.Rounds);
-            await _fileTransfer.SendFileAsync(
+            FileTransferResult result = await _fileTransfer.SendFileAsync(
                 token,
                 target,
                 filePath,
@@ -632,8 +712,29 @@ public sealed class RoomsViewModel : ObservableObject
             }
 
             ErrorMessage = string.Empty;
-            StatusMessage =
+            string status =
                 $"Файл отправлен: {FileProgressValue} из {FileProgressMaximum} фрагментов.";
+            if (_runtime is not null
+                && _sessionStore.Current is { } session)
+            {
+                try
+                {
+                    await _runtime.StoreOutgoingFileAsync(
+                        result.TransferId,
+                        room.RoomId,
+                        session.User.UserId,
+                        result,
+                        filePath);
+                }
+                catch (Exception exception) when (
+                    exception is IOException or DbUpdateException)
+                {
+                    status =
+                        "Файл отправлен, но не сохранён в локальной истории.";
+                }
+            }
+
+            StatusMessage = status;
         }
         catch (FileTransferCanceledException exception)
         {
@@ -659,6 +760,10 @@ public sealed class RoomsViewModel : ObservableObject
                 ErrorMessage =
                     $"Отправка файла прервана после {exception.SentChunks} из {exception.TotalChunks} подтверждённых фрагментов: {reason}";
             }
+        }
+        catch (InvalidOperationException exception)
+        {
+            SetErrorIfCurrent(token, exception.Message);
         }
         catch (SessionKeyUnavailableException exception)
         {
@@ -726,6 +831,169 @@ public sealed class RoomsViewModel : ObservableObject
             Multiselect = false
         };
         return dialog.ShowDialog() == true ? dialog.FileName : null;
+    }
+
+    private async Task SaveSelectedFileAsync()
+    {
+        LocalMessageItem? message = SelectedMessage;
+        if (message?.Record.LocalPath is not { } sourcePath || !message.CanSave)
+        {
+            return;
+        }
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Сохранить файл",
+            FileName = Path.GetFileName(message.FileName),
+            OverwritePrompt = true,
+            AddExtension = true
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => File.Copy(sourcePath, dialog.FileName, overwrite: true));
+            ErrorMessage = string.Empty;
+            StatusMessage = $"Файл сохранён: {dialog.FileName}";
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            ErrorMessage = "Не удалось сохранить файл в выбранное место.";
+        }
+    }
+
+    private void QueueHistoryReload()
+    {
+        int generation = Interlocked.Increment(
+            ref _historyLoadGeneration);
+        if (_runtime is null)
+        {
+            SelectedRoomMessages.Clear();
+            SelectedMessage = null;
+            return;
+        }
+
+        _ = LoadSelectedRoomHistoryAsync(generation);
+    }
+
+    private async Task LoadSelectedRoomHistoryAsync(int generation)
+    {
+        RoomItem? selectedRoom = SelectedActiveRoom;
+        ClientSessionRuntime? runtime = _runtime;
+        if (selectedRoom is null || runtime is null)
+        {
+            SelectedRoomMessages.Clear();
+            SelectedMessage = null;
+            return;
+        }
+
+        try
+        {
+            IReadOnlyList<LocalMessageRecord> records =
+                await runtime.GetRoomMessagesAsync(selectedRoom.RoomId);
+            if (generation != Volatile.Read(ref _historyLoadGeneration)
+                || SelectedActiveRoom?.RoomId != selectedRoom.RoomId)
+            {
+                return;
+            }
+
+            Replace(
+                SelectedRoomMessages,
+                records.Select(LocalMessageItem.FromRecord));
+            SelectedMessage = null;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or DbException
+                or DbUpdateException
+                or ObjectDisposedException)
+        {
+            if (generation == Volatile.Read(ref _historyLoadGeneration))
+            {
+                ErrorMessage =
+                    "Не удалось загрузить локальную историю комнаты.";
+            }
+        }
+    }
+
+    private async Task UpdateDeliveryReadinessAsync(string token)
+    {
+        if (_runtime is null || _sessionStore.Current?.Token != token)
+        {
+            return;
+        }
+
+        try
+        {
+            await _runtime.UpdateReadyRoomsAsync();
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or System.Net.WebSockets.WebSocketException
+                or HttpRequestException
+                or ApiException
+                or InvalidOperationException
+                or ObjectDisposedException)
+        {
+            if (_sessionStore.Current?.Token == token)
+            {
+                BackgroundDeliveryStatus =
+                    "Не удалось обновить список комнат фоновой доставки.";
+            }
+        }
+    }
+
+    private void OnRuntimeMessageStored(LocalMessageRecord record)
+    {
+        RunOnUi(() =>
+        {
+            if (record.Kind == LocalMessageKind.File && !record.IsOutgoing)
+            {
+                StatusMessage = $"Получен файл: {record.FileName}.";
+            }
+
+            if (SelectedActiveRoom?.RoomId == record.RoomId)
+            {
+                QueueHistoryReload();
+            }
+        });
+    }
+
+    private void OnRuntimeFileProgress(IncomingFileProgress progress)
+    {
+        RunOnUi(() =>
+        {
+            BackgroundDeliveryStatus =
+                $"Получение файла {progress.FileName}: {progress.ReceivedChunks} из {progress.TotalChunks}";
+        });
+    }
+
+    private void OnRuntimeStatusChanged(string status)
+    {
+        RunOnUi(() =>
+        {
+            BackgroundDeliveryStatus = status;
+            if (SelectedActiveRoom is not null
+                && status.Contains("активно", StringComparison.Ordinal))
+            {
+                QueueHistoryReload();
+            }
+        });
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (_uiContext is null || SynchronizationContext.Current == _uiContext)
+        {
+            action();
+            return;
+        }
+
+        _uiContext.Post(_ => action(), null);
     }
 
     private async Task ExecuteAndRefreshAsync(
@@ -814,6 +1082,7 @@ public sealed class RoomsViewModel : ObservableObject
         SelectedPartner = null;
         SelectedActiveRoom = null;
         SelectedPendingRoom = null;
+        await UpdateDeliveryReadinessAsync(token);
     }
 
     private RoomItem ToActiveItem(
@@ -895,6 +1164,7 @@ public sealed class RoomsViewModel : ObservableObject
         SendTextCommand.RaiseCanExecuteChanged();
         AttachFileCommand.RaiseCanExecuteChanged();
         CancelFileCommand.RaiseCanExecuteChanged();
+        SaveSelectedFileCommand.RaiseCanExecuteChanged();
     }
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>

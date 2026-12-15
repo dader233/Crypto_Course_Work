@@ -19,8 +19,9 @@ public sealed class WebSocketConnectionHubTests
         var hub = new WebSocketConnectionHub();
         hub.AddConnection(connection);
         EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
 
-        Task<DeliveryAck> delivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
             userId,
             envelope,
             CancellationToken.None);
@@ -36,7 +37,7 @@ public sealed class WebSocketConnectionHubTests
                 envelope.MessageId,
                 envelope.FragmentIndex)));
 
-        DeliveryAck acknowledged = await delivery.WaitAsync(TimeSpan.FromSeconds(2));
+        DeliveryResult acknowledged = await delivery.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(envelope.MessageId, acknowledged.MessageId);
         Assert.Single(socket.SentFrames);
         Assert.Contains(
@@ -63,14 +64,16 @@ public sealed class WebSocketConnectionHubTests
         var hub = new WebSocketConnectionHub();
         hub.AddConnection(first);
         EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(first, [envelope.RoomId]);
 
-        Task<DeliveryAck> delivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
             userId,
             envelope,
             CancellationToken.None);
         await firstSocket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
         hub.RemoveConnection(first);
         hub.AddConnection(second);
+        hub.SetReadyRooms(second, [envelope.RoomId]);
         await secondSocket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
 
         Assert.True(second.TryAcknowledge(
@@ -78,7 +81,7 @@ public sealed class WebSocketConnectionHubTests
                 envelope.RoomId,
                 envelope.MessageId,
                 envelope.FragmentIndex)));
-        DeliveryAck acknowledged = await delivery.WaitAsync(TimeSpan.FromSeconds(2));
+        DeliveryResult acknowledged = await delivery.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(envelope.MessageId, acknowledged.MessageId);
         Assert.Single(firstSocket.SentFrames);
         Assert.Single(secondSocket.SentFrames);
@@ -97,10 +100,12 @@ public sealed class WebSocketConnectionHubTests
         var hub = new WebSocketConnectionHub();
         hub.AddConnection(connection);
         using var cancellation = new CancellationTokenSource();
+        EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
 
-        Task<DeliveryAck> delivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
             userId,
-            CreateEnvelope(userId),
+            envelope,
             cancellation.Token);
         await socket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
         cancellation.Cancel();
@@ -152,8 +157,12 @@ public sealed class WebSocketConnectionHubTests
         var hub = new WebSocketConnectionHub();
         hub.AddConnection(connection);
         EncryptedEnvelope closedRoomEnvelope = CreateEnvelope(userId);
+        EncryptedEnvelope otherRoomEnvelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(
+            connection,
+            [closedRoomEnvelope.RoomId, otherRoomEnvelope.RoomId]);
 
-        Task<DeliveryAck> closedRoomDelivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> closedRoomDelivery = hub.DeliverAndWaitForAckAsync(
             userId,
             closedRoomEnvelope,
             CancellationToken.None);
@@ -163,8 +172,7 @@ public sealed class WebSocketConnectionHubTests
         await Assert.ThrowsAsync<RoomClosedDeliveryException>(
             () => closedRoomDelivery);
 
-        EncryptedEnvelope otherRoomEnvelope = CreateEnvelope(userId);
-        Task<DeliveryAck> otherRoomDelivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> otherRoomDelivery = hub.DeliverAndWaitForAckAsync(
             userId,
             otherRoomEnvelope,
             CancellationToken.None);
@@ -174,7 +182,7 @@ public sealed class WebSocketConnectionHubTests
             otherRoomEnvelope.MessageId,
             otherRoomEnvelope.FragmentIndex)));
 
-        DeliveryAck acknowledged = await otherRoomDelivery.WaitAsync(
+        DeliveryResult acknowledged = await otherRoomDelivery.WaitAsync(
             TimeSpan.FromSeconds(2));
         Assert.Equal(otherRoomEnvelope.MessageId, acknowledged.MessageId);
     }
@@ -193,11 +201,13 @@ public sealed class WebSocketConnectionHubTests
         hub.AddConnection(connection);
         using var cancellation = new CancellationTokenSource(
             TimeSpan.FromMilliseconds(200));
+        EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => hub.DeliverAndWaitForAckAsync(
                 userId,
-                CreateEnvelope(userId),
+                envelope,
                 cancellation.Token));
         Assert.Empty(socket.SentFrames);
     }
@@ -215,10 +225,12 @@ public sealed class WebSocketConnectionHubTests
         var hub = new WebSocketConnectionHub();
         hub.AddConnection(connection);
         using var cancellation = new CancellationTokenSource();
+        EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
 
-        Task<DeliveryAck> delivery = hub.DeliverAndWaitForAckAsync(
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
             userId,
-            CreateEnvelope(userId),
+            envelope,
             cancellation.Token);
         await socket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
         hub.RemoveConnection(connection);
@@ -226,6 +238,112 @@ public sealed class WebSocketConnectionHubTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery);
         Assert.Equal(0, hub.ActiveGroupCount);
+    }
+
+    [Fact]
+    public async Task Delivery_WaitsUntilClientMarksRoomReady()
+    {
+        Guid userId = Guid.NewGuid();
+        var socket = new CapturingWebSocket();
+        var connection = new WebSocketConnection(
+            userId,
+            Guid.NewGuid(),
+            socket,
+            DateTimeOffset.UtcNow.AddMinutes(5));
+        var hub = new WebSocketConnectionHub();
+        hub.AddConnection(connection);
+        EncryptedEnvelope envelope = CreateEnvelope(userId);
+
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
+            userId,
+            envelope,
+            CancellationToken.None);
+
+        Assert.False(connection.IsReadyForRoom(envelope.RoomId));
+        Assert.Empty(socket.SentFrames);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
+        await socket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
+        Assert.True(connection.TryAcknowledge(new DeliveryAck(
+            envelope.RoomId,
+            envelope.MessageId,
+            envelope.FragmentIndex)));
+        Assert.True((await delivery.WaitAsync(TimeSpan.FromSeconds(2))).Accepted);
+    }
+
+    [Fact]
+    public async Task RejectedPoisonMessage_DoesNotBlockNextMessage()
+    {
+        Guid userId = Guid.NewGuid();
+        var socket = new CapturingWebSocket();
+        var connection = new WebSocketConnection(
+            userId,
+            Guid.NewGuid(),
+            socket,
+            DateTimeOffset.UtcNow.AddMinutes(5));
+        var hub = new WebSocketConnectionHub();
+        hub.AddConnection(connection);
+        EncryptedEnvelope poison = CreateEnvelope(userId);
+        EncryptedEnvelope next = poison with
+        {
+            MessageId = Guid.NewGuid()
+        };
+        hub.SetReadyRooms(connection, [poison.RoomId]);
+
+        Task<DeliveryResult> first = hub.DeliverAndWaitForAckAsync(
+            userId,
+            poison,
+            CancellationToken.None);
+        await socket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
+        Assert.True(connection.TryReject(new DeliveryReject(
+            poison.RoomId,
+            poison.MessageId,
+            poison.FragmentIndex)));
+        DeliveryResult firstResult =
+            await first.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(firstResult.Accepted);
+
+        Task<DeliveryResult> second = hub.DeliverAndWaitForAckAsync(
+            userId,
+            next,
+            CancellationToken.None);
+        await socket.WaitForSendsAsync(2, TimeSpan.FromSeconds(2));
+        Assert.True(connection.TryAcknowledge(new DeliveryAck(
+            next.RoomId,
+            next.MessageId,
+            next.FragmentIndex)));
+        Assert.True((await second.WaitAsync(TimeSpan.FromSeconds(2))).Accepted);
+    }
+
+    [Fact]
+    public async Task RemovingReadyRoom_ReleasesPendingDeliveryUntilReadyAgain()
+    {
+        Guid userId = Guid.NewGuid();
+        var socket = new CapturingWebSocket();
+        var connection = new WebSocketConnection(
+            userId,
+            Guid.NewGuid(),
+            socket,
+            DateTimeOffset.UtcNow.AddMinutes(5));
+        var hub = new WebSocketConnectionHub();
+        hub.AddConnection(connection);
+        EncryptedEnvelope envelope = CreateEnvelope(userId);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
+
+        Task<DeliveryResult> delivery = hub.DeliverAndWaitForAckAsync(
+            userId,
+            envelope,
+            CancellationToken.None);
+        await socket.WaitForSendsAsync(1, TimeSpan.FromSeconds(2));
+        hub.SetReadyRooms(connection, []);
+        hub.SetReadyRooms(connection, [envelope.RoomId]);
+        await socket.WaitForSendsAsync(2, TimeSpan.FromSeconds(2));
+        Assert.True(connection.TryAcknowledge(new DeliveryAck(
+            envelope.RoomId,
+            envelope.MessageId,
+            envelope.FragmentIndex)));
+        Assert.Equal(
+            envelope.MessageId,
+            (await delivery.WaitAsync(TimeSpan.FromSeconds(2))).MessageId);
     }
 
     private static EncryptedEnvelope CreateEnvelope(Guid recipientId)

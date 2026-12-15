@@ -18,6 +18,13 @@ public sealed record FileTransferProgress(
     int TotalChunks,
     string FileName);
 
+public sealed record FileTransferResult(
+    Guid TransferId,
+    string FileName,
+    string ContentType,
+    long OriginalSize,
+    int FragmentCount);
+
 public sealed class FileTransferCanceledException(
     int sentChunks,
     int totalChunks)
@@ -47,7 +54,7 @@ public sealed class FileTransferService(
 {
     public const int MaxParallelEncryptions = 4;
 
-    public async Task SendFileAsync(
+    public async Task<FileTransferResult> SendFileAsync(
         string token,
         FileTransferTarget target,
         string filePath,
@@ -121,6 +128,13 @@ public sealed class FileTransferService(
 
                 batchStart += batchCount;
             }
+
+            return new FileTransferResult(
+                transferId,
+                fileName,
+                contentType,
+                originalSize,
+                totalChunks);
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -205,6 +219,12 @@ public sealed class FileTransferService(
         if (size < 0)
         {
             throw new InvalidOperationException("Размер файла отрицательный.");
+        }
+
+        if (size > FileChunkFormat.MaximumOriginalSizeBytes)
+        {
+            throw new InvalidOperationException(
+                "Файл превышает допустимый размер 256 МБ.");
         }
 
         long count = Math.Max(

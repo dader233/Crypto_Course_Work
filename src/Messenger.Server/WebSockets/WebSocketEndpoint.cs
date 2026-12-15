@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net.WebSockets;
 using System.Security.Claims;
 using Messenger.Contracts.Delivery;
@@ -64,8 +65,13 @@ public static class WebSocketEndpoint
         hub.AddConnection(connection);
         try
         {
-            await consumer.ConnectionOpenedAsync(userId);
-            await ReceiveAcksAsync(socket, connection, logger, lifetime.Token);
+            await consumer.ConnectionOpenedAsync(userId, connection.Id);
+            await ReceiveAcksAsync(
+                socket,
+                connection,
+                consumer,
+                logger,
+                lifetime.Token);
         }
         catch (OperationCanceledException)
         {
@@ -78,17 +84,39 @@ public static class WebSocketEndpoint
         {
             logger.LogDebug(exception, "WebSocket-соединение пользователя прервано.");
         }
+        catch (Exception exception)
+        {
+            logger.LogWarning(
+                exception,
+                "WebSocket-соединение пользователя {UserId} завершено из-за ошибки.",
+                userId);
+        }
         finally
         {
             hub.RemoveConnection(connection);
             await CloseOutputAsync(socket, logger);
-            await consumer.ConnectionClosedAsync(userId);
+            try
+            {
+                await consumer.ConnectionClosedAsync(userId, connection.Id);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException
+                    or OperationCanceledException
+                    or TimeoutException
+                    or IOException)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Не удалось обновить RabbitMQ после закрытия WebSocket пользователя {UserId}.",
+                    userId);
+            }
         }
     }
 
     private static async Task ReceiveAcksAsync(
         WebSocket socket,
         WebSocketConnection connection,
+        RabbitMqDeliveryConsumer consumer,
         ILogger logger,
         CancellationToken cancellationToken)
     {
@@ -106,7 +134,8 @@ public static class WebSocketEndpoint
                 }
 
                 if (result.MessageType != WebSocketMessageType.Text
-                    || frame.Length + result.Count > DeliveryFrameCodec.MaximumAckFrameBytes)
+                    || frame.Length + result.Count
+                        > DeliveryFrameCodec.MaximumControlFrameBytes)
                 {
                     await CloseForProtocolViolationAsync(socket, cancellationToken);
                     return;
@@ -116,25 +145,58 @@ public static class WebSocketEndpoint
             }
             while (!result.EndOfMessage);
 
-            if (!DeliveryFrameCodec.TryReadAck(
-                    frame.GetBuffer().AsSpan(0, checked((int)frame.Length)),
+            ReadOnlySpan<byte> payload =
+                frame.GetBuffer().AsSpan(0, checked((int)frame.Length));
+            if (DeliveryFrameCodec.TryReadAck(
+                    payload,
                     out DeliveryAck? ack,
                     out _)
-                || ack is null)
+                && ack is not null)
             {
-                logger.LogWarning(
-                    "Пользователь {UserId} отправил некорректный кадр подтверждения.",
-                    connection.UserId);
-                await CloseForProtocolViolationAsync(socket, cancellationToken);
-                return;
+                if (!connection.TryAcknowledge(ack))
+                {
+                    logger.LogDebug(
+                        "Подтверждение пользователя {UserId} не совпало с ожидаемым фрагментом.",
+                        connection.UserId);
+                }
+
+                continue;
             }
 
-            if (!connection.TryAcknowledge(ack))
+            if (DeliveryFrameCodec.TryReadReady(
+                    payload,
+                    out DeliveryReady? ready,
+                    out _)
+                && ready is not null)
             {
-                logger.LogDebug(
-                    "Подтверждение пользователя {UserId} не совпало с ожидаемым фрагментом.",
-                    connection.UserId);
+                await consumer.UpdateReadyRoomsAsync(
+                    connection,
+                    ready.RoomIds,
+                    cancellationToken);
+                continue;
             }
+
+            if (DeliveryFrameCodec.TryReadReject(
+                    payload,
+                    out DeliveryReject? rejection,
+                    out _)
+                && rejection is not null)
+            {
+                if (!connection.TryReject(rejection))
+                {
+                    logger.LogDebug(
+                        "Отклонение пользователя {UserId} не совпало с ожидаемым фрагментом.",
+                        connection.UserId);
+                }
+
+                continue;
+            }
+
+            logger.LogWarning(
+                "Пользователь {UserId} отправил некорректный служебный WebSocket-кадр.",
+                connection.UserId);
+            await CloseForProtocolViolationAsync(socket, cancellationToken);
+            return;
         }
     }
 
@@ -146,7 +208,7 @@ public static class WebSocketEndpoint
         {
             await socket.CloseOutputAsync(
                 WebSocketCloseStatus.PolicyViolation,
-                "Ожидалось подтверждение доставленного фрагмента.",
+                "Ожидался корректный служебный кадр.",
                 cancellationToken);
         }
     }

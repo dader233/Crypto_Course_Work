@@ -111,7 +111,30 @@ public sealed class WebSocketConnectionHub
         return canceled;
     }
 
-    public async Task<DeliveryAck> DeliverAndWaitForAckAsync(
+    public void SetReadyRooms(
+        WebSocketConnection connection,
+        IReadOnlyCollection<Guid> roomIds)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(roomIds);
+        if (!_users.TryGetValue(connection.UserId, out UserConnections? group))
+        {
+            return;
+        }
+
+        lock (group.Sync)
+        {
+            if (group.Detached || !group.Connections.Contains(connection))
+            {
+                return;
+            }
+
+            connection.SetReadyRooms(roomIds);
+            group.Signal();
+        }
+    }
+
+    public async Task<DeliveryResult> DeliverAndWaitForAckAsync(
         Guid userId,
         EncryptedEnvelope envelope,
         CancellationToken cancellationToken)
@@ -175,7 +198,8 @@ public sealed class WebSocketConnectionHub
                 try
                 {
                     await connection.SendAsync(frame, cancellationToken);
-                    return await attempt.Completion.Task.WaitAsync(cancellationToken);
+                    return await attempt.Completion.Task
+                        .WaitAsync(cancellationToken);
                 }
                 catch (RoomClosedDeliveryException)
                 {

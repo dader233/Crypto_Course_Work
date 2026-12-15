@@ -6,6 +6,7 @@ public static class FileChunkFormat
 {
     public const int PlaintextChunkSizeBytes = 64 * 1024;
     public const int MaximumFragmentCount = 1_000_000;
+    public const long MaximumOriginalSizeBytes = 256L * 1024 * 1024;
 }
 
 public sealed record FileChunkPayload(
@@ -67,6 +68,7 @@ public static class FileChunkPayloadCodec
             || payload.FileName != Path.GetFileName(payload.FileName)
             || string.IsNullOrWhiteSpace(payload.ContentType)
             || payload.OriginalSize < 0
+            || payload.OriginalSize > FileChunkFormat.MaximumOriginalSizeBytes
             || payload.FragmentCount is < 1 or > FileChunkFormat.MaximumFragmentCount
             || payload.FragmentIndex < 0
             || payload.FragmentIndex >= payload.FragmentCount

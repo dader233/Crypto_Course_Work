@@ -7,18 +7,26 @@ namespace Messenger.Client.ViewModels;
 public sealed class MainViewModel : ObservableObject
 {
     private readonly SessionStore _sessionStore;
+    private readonly ClientSessionRuntime? _runtime;
     private bool _showContacts;
+    private int _authGeneration;
 
     public MainViewModel(
         IAuthApiClient authApi,
         IMessengerApiClient messengerApi,
         SessionStore sessionStore,
-        RoomCryptoService roomCrypto)
+        RoomCryptoService roomCrypto,
+        ClientSessionRuntime? runtime = null)
     {
         _sessionStore = sessionStore;
+        _runtime = runtime;
         Auth = new AuthViewModel(authApi, sessionStore);
         Contacts = new ContactsViewModel(messengerApi, sessionStore);
-        Rooms = new RoomsViewModel(messengerApi, sessionStore, roomCrypto);
+        Rooms = new RoomsViewModel(
+            messengerApi,
+            sessionStore,
+            roomCrypto,
+            runtime);
         Auth.PropertyChanged += OnAuthPropertyChanged;
         ShowContactsCommand = new RelayCommand(
             ShowContacts,
@@ -52,15 +60,23 @@ public sealed class MainViewModel : ObservableObject
         }
 
         _showContacts = false;
+        int generation = Interlocked.Increment(ref _authGeneration);
         if (Auth.IsAuthenticated)
         {
             Rooms.RefreshSessionLabel();
+            if (_runtime is not null
+                && _sessionStore.Current is { } session)
+            {
+                _ = StartRuntimeAsync(session, generation);
+            }
+
             ScheduleRoomsRefresh();
         }
         else
         {
             Contacts.Clear();
             Rooms.Clear();
+            _ = StopRuntimeAsync();
         }
 
         NotifyPageChanged();
@@ -89,6 +105,49 @@ public sealed class MainViewModel : ObservableObject
         }
 
         _ = RefreshRoomsWhenReadyAsync(token);
+    }
+
+    private async Task StartRuntimeAsync(
+        Messenger.Contracts.Auth.AuthResponse session,
+        int generation)
+    {
+        ClientSessionRuntime? runtime = _runtime;
+        if (runtime is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await runtime.StartAsync(session.User.UserId, session.Token);
+        }
+        catch (Exception)
+        {
+            if (generation == _authGeneration)
+            {
+                Rooms.ReportBackgroundStatus(
+                    "Фоновое получение недоступно. История сохранена локально.");
+            }
+        }
+    }
+
+    private async Task StopRuntimeAsync()
+    {
+        ClientSessionRuntime? runtime = _runtime;
+        if (runtime is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await runtime.StopAsync();
+        }
+        catch (Exception)
+        {
+            Rooms.ReportBackgroundStatus(
+                "Не удалось штатно остановить фоновое получение.");
+        }
     }
 
     private async Task RefreshRoomsWhenReadyAsync(string token)

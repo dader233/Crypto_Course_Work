@@ -188,6 +188,46 @@
         </StackPanel>
 
         <StackPanel Grid.Row="6" Margin="0,0,0,12">
+            <DockPanel Margin="0,0,0,4">
+                <TextBlock
+                    VerticalAlignment="Center"
+                    FontWeight="SemiBold"
+                    Text="История комнаты" />
+                <Button
+                    DockPanel.Dock="Right"
+                    Padding="12,4"
+                    Command="{Binding SaveSelectedFileCommand}"
+                    Content="Сохранить выбранный файл" />
+            </DockPanel>
+            <ListBox
+                Height="150"
+                Margin="0,0,0,6"
+                IsEnabled="{Binding IsNotBusy}"
+                ItemsSource="{Binding SelectedRoomMessages}"
+                SelectedItem="{Binding SelectedMessage}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="4">
+                            <TextBlock
+                                Text="{Binding DisplayText}"
+                                TextWrapping="Wrap" />
+                            <Image
+                                MaxWidth="320"
+                                MaxHeight="180"
+                                Margin="0,6,0,0"
+                                HorizontalAlignment="Left"
+                                Source="{Binding ImagePreview}"
+                                Visibility="{Binding HasImage, Converter={StaticResource BooleanToVisibility}}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock
+                Margin="0,0,0,6"
+                Foreground="#666666"
+                Text="{Binding BackgroundDeliveryStatus}"
+                TextWrapping="Wrap" />
+
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -238,8 +278,8 @@
                     Grid.Row="1"
                     Height="14"
                     Minimum="0"
-                    Maximum="{Binding FileProgressMaximum}"
-                    Value="{Binding FileProgressValue}" />
+                    Maximum="{Binding FileProgressMaximum, Mode=OneWay}"
+                    Value="{Binding FileProgressValue, Mode=OneWay}" />
             </Grid>
         </StackPanel>
 

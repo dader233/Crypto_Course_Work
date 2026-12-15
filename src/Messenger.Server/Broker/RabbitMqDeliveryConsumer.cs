@@ -37,17 +37,25 @@ public sealed class RabbitMqDeliveryConsumer(
     };
     private readonly object _sync = new();
     private readonly Dictionary<Guid, int> _connectionCounts = [];
+    private readonly Dictionary<Guid, Guid> _connectionUsers = [];
+    private readonly Dictionary<Guid, HashSet<Guid>> _readyRoomsByConnection = [];
     private readonly Dictionary<Guid, UserSubscription> _subscriptions = [];
     private bool _disposed;
 
-    public Task ConnectionOpenedAsync(Guid userId)
+    public Task ConnectionOpenedAsync(Guid userId, Guid connectionId)
     {
         UserSubscription toStart;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_connectionUsers.TryAdd(connectionId, userId))
+            {
+                return Task.CompletedTask;
+            }
+
             _connectionCounts.TryGetValue(userId, out int count);
             _connectionCounts[userId] = count + 1;
+            _readyRoomsByConnection[connectionId] = [];
 
             if (_subscriptions.TryGetValue(userId, out UserSubscription? existing)
                 && !existing.IsCompleted)
@@ -73,11 +81,79 @@ public sealed class RabbitMqDeliveryConsumer(
         return Task.CompletedTask;
     }
 
-    public async Task ConnectionClosedAsync(Guid userId)
+    public async Task UpdateReadyRoomsAsync(
+        WebSocketConnection connection,
+        IReadOnlyCollection<Guid> requestedRoomIds,
+        CancellationToken cancellationToken)
     {
-        UserSubscription? toStop = null;
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(requestedRoomIds);
+        Guid[] requested = requestedRoomIds
+            .Where(roomId => roomId != Guid.Empty)
+            .Distinct()
+            .ToArray();
+        Guid[] valid;
+        if (requested.Length == 0)
+        {
+            valid = [];
+        }
+        else
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            MessengerDbContext database =
+                scope.ServiceProvider.GetRequiredService<MessengerDbContext>();
+            valid = await database.Rooms
+                .AsNoTracking()
+                .Where(room =>
+                    room.Status == RoomStatus.Active
+                    && requested.Contains(room.Id)
+                    && (room.CreatorId == connection.UserId
+                        || room.PartnerId == connection.UserId))
+                .Select(room => room.Id)
+                .ToArrayAsync(cancellationToken);
+        }
+
+        connectionHub.SetReadyRooms(connection, valid);
+        UserSubscription? subscription;
+        Guid[] union;
         lock (_sync)
         {
+            if (!_readyRoomsByConnection.TryGetValue(
+                    connection.Id,
+                    out HashSet<Guid>? current))
+            {
+                return;
+            }
+
+            current.Clear();
+            current.UnionWith(valid);
+            subscription = _subscriptions.GetValueOrDefault(connection.UserId);
+            union = GetReadyRoomUnion(connection.UserId);
+        }
+
+        if (subscription is null || subscription.IsCompleted)
+        {
+            return;
+        }
+
+        await subscription.SetRoomsAsync(union, cancellationToken);
+    }
+
+    public async Task ConnectionClosedAsync(Guid userId, Guid connectionId)
+    {
+        UserSubscription? toStop = null;
+        UserSubscription? toUpdate = null;
+        Guid[]? remainingRooms = null;
+        lock (_sync)
+        {
+            if (!_connectionUsers.TryGetValue(connectionId, out Guid mappedUserId)
+                || mappedUserId != userId)
+            {
+                return;
+            }
+
+            _connectionUsers.Remove(connectionId);
+            _readyRoomsByConnection.Remove(connectionId);
             if (!_connectionCounts.TryGetValue(userId, out int count))
             {
                 return;
@@ -86,6 +162,15 @@ public sealed class RabbitMqDeliveryConsumer(
             if (count > 1)
             {
                 _connectionCounts[userId] = count - 1;
+                if (_subscriptions.TryGetValue(
+                        userId,
+                        out UserSubscription? existing)
+                    && !existing.IsCompleted)
+                {
+                    toUpdate = existing;
+                    remainingRooms = GetReadyRoomUnion(userId);
+                }
+
                 return;
             }
 
@@ -100,6 +185,21 @@ public sealed class RabbitMqDeliveryConsumer(
         {
             await toStop.StopAsync();
         }
+        else if (toUpdate is not null && remainingRooms is not null)
+        {
+            try
+            {
+                await toUpdate
+                    .SetRoomsAsync(remainingRooms, CancellationToken.None)
+                    .WaitAsync(OperationTimeout);
+            }
+            catch (TimeoutException)
+            {
+                logger.LogWarning(
+                    "Не удалось обновить подписки RabbitMQ после закрытия WebSocket пользователя {UserId}.",
+                    userId);
+            }
+        }
     }
 
     public void EnsureRoom(Guid userId, Guid roomId)
@@ -110,6 +210,18 @@ public sealed class RabbitMqDeliveryConsumer(
             if (_disposed
                 || !_subscriptions.TryGetValue(userId, out subscription)
                 || subscription.IsCompleted)
+            {
+                return;
+            }
+
+            bool ready = _connectionUsers
+                .Where(pair => pair.Value == userId)
+                .Any(pair =>
+                    _readyRoomsByConnection.TryGetValue(
+                        pair.Key,
+                        out HashSet<Guid>? rooms)
+                    && rooms.Contains(roomId));
+            if (!ready)
             {
                 return;
             }
@@ -132,6 +244,8 @@ public sealed class RabbitMqDeliveryConsumer(
             subscriptions = _subscriptions.Values.ToArray();
             _subscriptions.Clear();
             _connectionCounts.Clear();
+            _connectionUsers.Clear();
+            _readyRoomsByConnection.Clear();
         }
 
         foreach (UserSubscription subscription in subscriptions)
@@ -140,6 +254,23 @@ public sealed class RabbitMqDeliveryConsumer(
         }
 
         await Task.WhenAll(subscriptions.Select(item => item.StopAsync()));
+    }
+
+    private Guid[] GetReadyRoomUnion(Guid userId)
+    {
+        var rooms = new HashSet<Guid>();
+        foreach ((Guid connectionId, Guid mappedUserId) in _connectionUsers)
+        {
+            if (mappedUserId == userId
+                && _readyRoomsByConnection.TryGetValue(
+                    connectionId,
+                    out HashSet<Guid>? ready))
+            {
+                rooms.UnionWith(ready);
+            }
+        }
+
+        return rooms.ToArray();
     }
 
     private void OnSubscriptionStopped(Guid userId, UserSubscription subscription)
@@ -164,14 +295,17 @@ public sealed class RabbitMqDeliveryConsumer(
         private readonly ILogger _logger;
         private readonly Action<UserSubscription> _onStopped;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Channel<Guid> _roomCommands =
-            Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions
+        private readonly Channel<RoomSetCommand> _roomCommands =
+            Channel.CreateUnbounded<RoomSetCommand>(new UnboundedChannelOptions
             {
                 SingleReader = true,
                 SingleWriter = false
             });
+        private readonly object _desiredRoomsSync = new();
         private readonly SemaphoreSlim _channelGate = new(1, 1);
         private readonly HashSet<Guid> _rooms = [];
+        private readonly Dictionary<Guid, string> _consumerTags = [];
+        private HashSet<Guid> _desiredRooms = [];
         private IConnection? _connection;
         private IChannel? _channel;
         private Task? _runTask;
@@ -201,15 +335,59 @@ public sealed class RabbitMqDeliveryConsumer(
             _runTask = RunAsync();
         }
 
+        public Task SetRoomsAsync(
+            IReadOnlyCollection<Guid> roomIds,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(roomIds);
+            var desired = roomIds.ToHashSet();
+            lock (_desiredRoomsSync)
+            {
+                _desiredRooms = desired;
+            }
+
+            var completion = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_roomCommands.Writer.TryWrite(new RoomSetCommand(
+                    desired,
+                    completion)))
+            {
+                return Task.FromException(
+                    new InvalidOperationException(
+                        "Команды подписки RabbitMQ уже закрыты."));
+            }
+
+            return completion.Task.WaitAsync(cancellationToken);
+        }
+
         public void EnsureRoom(Guid roomId)
         {
-            _roomCommands.Writer.TryWrite(roomId);
+            HashSet<Guid> desired;
+            lock (_desiredRoomsSync)
+            {
+                if (!_desiredRooms.Contains(roomId))
+                {
+                    return;
+                }
+
+                desired = _desiredRooms.ToHashSet();
+            }
+
+            _roomCommands.Writer.TryWrite(new RoomSetCommand(
+                desired,
+                Completion: null));
         }
 
         public void RequestStop()
         {
             _roomCommands.Writer.TryComplete();
-            _cts.Cancel();
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         public async Task StopAsync()
@@ -242,12 +420,23 @@ public sealed class RabbitMqDeliveryConsumer(
             try
             {
                 await OpenAsync(cancellationToken);
-                await SubscribeActiveRoomsAsync(cancellationToken);
 
                 while (true)
                 {
-                    Guid roomId = await _roomCommands.Reader.ReadAsync(cancellationToken);
-                    await SubscribeRoomAsync(roomId, cancellationToken);
+                    RoomSetCommand command =
+                        await _roomCommands.Reader.ReadAsync(cancellationToken);
+                    try
+                    {
+                        await ReconcileRoomsAsync(
+                            command.Rooms,
+                            cancellationToken);
+                        command.Completion?.TrySetResult();
+                    }
+                    catch (Exception exception)
+                    {
+                        command.Completion?.TrySetException(exception);
+                        throw;
+                    }
                 }
             }
             catch (ChannelClosedException) when (cancellationToken.IsCancellationRequested)
@@ -273,8 +462,17 @@ public sealed class RabbitMqDeliveryConsumer(
             finally
             {
                 _roomCommands.Writer.TryComplete();
+                while (_roomCommands.Reader.TryRead(out RoomSetCommand? command))
+                {
+                    command.Completion?.TrySetCanceled(
+                        cancellationToken.IsCancellationRequested
+                            ? cancellationToken
+                            : CancellationToken.None);
+                }
+
                 await CloseAsync();
                 _onStopped(this);
+                _cts.Dispose();
             }
         }
 
@@ -293,26 +491,58 @@ public sealed class RabbitMqDeliveryConsumer(
             await _channel.BasicQosAsync(
                 prefetchSize: 0,
                 prefetchCount: 1,
-                global: true,
+                global: false,
                 cancellationToken: cancellationToken);
         }
 
-        private async Task SubscribeActiveRoomsAsync(CancellationToken cancellationToken)
+        private async Task ReconcileRoomsAsync(
+            IReadOnlyCollection<Guid> desired,
+            CancellationToken cancellationToken)
         {
-            await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
-            MessengerDbContext database =
-                scope.ServiceProvider.GetRequiredService<MessengerDbContext>();
-            Guid[] roomIds = await database.Rooms
-                .AsNoTracking()
-                .Where(room =>
-                    room.Status == RoomStatus.Active
-                    && (room.CreatorId == _userId || room.PartnerId == _userId))
-                .Select(room => room.Id)
-                .ToArrayAsync(cancellationToken);
+            Guid[] toRemove = _rooms
+                .Where(roomId => !desired.Contains(roomId))
+                .ToArray();
+            foreach (Guid roomId in toRemove)
+            {
+                await UnsubscribeRoomAsync(roomId, cancellationToken);
+            }
 
-            foreach (Guid roomId in roomIds)
+            foreach (Guid roomId in desired)
             {
                 await SubscribeRoomAsync(roomId, cancellationToken);
+            }
+        }
+
+        private async Task UnsubscribeRoomAsync(
+            Guid roomId,
+            CancellationToken cancellationToken)
+        {
+            if (!_consumerTags.Remove(roomId, out string? consumerTag))
+            {
+                _rooms.Remove(roomId);
+                return;
+            }
+
+            try
+            {
+                await _channelGate.WaitAsync(cancellationToken);
+                try
+                {
+                    if (_channel is not null)
+                    {
+                        await _channel.BasicCancelAsync(
+                            consumerTag,
+                            cancellationToken: cancellationToken);
+                    }
+                }
+                finally
+                {
+                    _channelGate.Release();
+                }
+            }
+            finally
+            {
+                _rooms.Remove(roomId);
             }
         }
 
@@ -359,11 +589,12 @@ public sealed class RabbitMqDeliveryConsumer(
                     var consumer = new AsyncEventingBasicConsumer(channel);
                     consumer.ReceivedAsync += (_, args) =>
                         HandleDeliveryAsync(args, cancellationToken);
-                    await channel.BasicConsumeAsync(
+                    string consumerTag = await channel.BasicConsumeAsync(
                         queue: queueName,
                         autoAck: false,
                         consumer: consumer,
                         cancellationToken: cancellationToken);
+                    _consumerTags[roomId] = consumerTag;
                 }
                 finally
                 {
@@ -375,6 +606,7 @@ public sealed class RabbitMqDeliveryConsumer(
             catch
             {
                 _rooms.Remove(roomId);
+                _consumerTags.Remove(roomId);
                 throw;
             }
         }
@@ -397,14 +629,13 @@ public sealed class RabbitMqDeliveryConsumer(
                 return;
             }
 
-            bool acknowledged;
+            DeliveryResult result;
             try
             {
-                await _connectionHub.DeliverAndWaitForAckAsync(
+                result = await _connectionHub.DeliverAndWaitForAckAsync(
                     _userId,
                     envelope,
                     cancellationToken);
-                acknowledged = true;
             }
             catch (RoomClosedDeliveryException)
             {
@@ -423,9 +654,13 @@ public sealed class RabbitMqDeliveryConsumer(
                 return;
             }
 
-            if (acknowledged)
+            if (result.Accepted)
             {
                 await AcknowledgeAsync(args.DeliveryTag, cancellationToken);
+            }
+            else
+            {
+                await RejectAsync(args.DeliveryTag, cancellationToken);
             }
         }
 
@@ -552,5 +787,9 @@ public sealed class RabbitMqDeliveryConsumer(
                 _channelGate.Release();
             }
         }
+
+        private sealed record RoomSetCommand(
+            HashSet<Guid> Rooms,
+            TaskCompletionSource? Completion);
     }
 }

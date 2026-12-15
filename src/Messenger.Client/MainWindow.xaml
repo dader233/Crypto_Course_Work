@@ -5,9 +5,9 @@
     xmlns:views="clr-namespace:Messenger.Client.Views"
     Title="Messenger"
     Width="900"
-    Height="820"
+    Height="940"
     MinWidth="760"
-    MinHeight="720"
+    MinHeight="820"
     WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BooleanToVisibility" />

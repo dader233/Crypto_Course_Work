@@ -11,6 +11,7 @@ public sealed class WebSocketConnection(
 {
     private readonly object _sync = new();
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly HashSet<Guid> _readyRooms = [];
     private DeliveryAttempt? _pending;
     private DeliveryAck? _lastAcknowledged;
     private bool _closed;
@@ -45,6 +46,7 @@ public sealed class WebSocketConnection(
             if (_closed
                 || DateTimeOffset.UtcNow >= SessionExpiresAtUtc
                 || _pending is not null
+                || !_readyRooms.Contains(envelope.RoomId)
                 || Socket.State != WebSocketState.Open)
             {
                 attempt = null!;
@@ -95,11 +97,62 @@ public sealed class WebSocketConnection(
             {
                 _pending = null;
                 _lastAcknowledged = ack;
-                pending.Completion.TrySetResult(ack);
+                pending.Completion.TrySetResult(new DeliveryResult(
+                    ack.RoomId,
+                    ack.MessageId,
+                    ack.FragmentIndex,
+                    Accepted: true));
                 return true;
             }
 
             return _lastAcknowledged == ack;
+        }
+    }
+
+    public bool TryReject(DeliveryReject rejection)
+    {
+        lock (_sync)
+        {
+            if (_pending is not { } pending
+                || pending.Request.RoomId != rejection.RoomId
+                || pending.Request.MessageId != rejection.MessageId
+                || pending.Request.FragmentIndex != rejection.FragmentIndex)
+            {
+                return false;
+            }
+
+            _pending = null;
+            pending.Completion.TrySetResult(new DeliveryResult(
+                rejection.RoomId,
+                rejection.MessageId,
+                rejection.FragmentIndex,
+                Accepted: false));
+            return true;
+        }
+    }
+
+    public void SetReadyRooms(IEnumerable<Guid> roomIds)
+    {
+        ArgumentNullException.ThrowIfNull(roomIds);
+        var ready = roomIds.ToHashSet();
+        lock (_sync)
+        {
+            _readyRooms.Clear();
+            _readyRooms.UnionWith(ready);
+            if (_pending is { } pending
+                && !_readyRooms.Contains(pending.Request.RoomId))
+            {
+                _pending = null;
+                pending.Completion.TrySetCanceled();
+            }
+        }
+    }
+
+    public bool IsReadyForRoom(Guid roomId)
+    {
+        lock (_sync)
+        {
+            return !_closed && _readyRooms.Contains(roomId);
         }
     }
 
@@ -149,6 +202,12 @@ public sealed class DeliveryAttempt(EncryptedEnvelope request)
 {
     public EncryptedEnvelope Request { get; } = request;
 
-    public TaskCompletionSource<DeliveryAck> Completion { get; } =
+    public TaskCompletionSource<DeliveryResult> Completion { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
+
+public sealed record DeliveryResult(
+    Guid RoomId,
+    Guid MessageId,
+    int FragmentIndex,
+    bool Accepted);
