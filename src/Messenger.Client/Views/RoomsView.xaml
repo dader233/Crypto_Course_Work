@@ -11,14 +11,17 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,14">
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Left">
                 <TextBlock
                     FontSize="24"
@@ -50,26 +53,123 @@
         <ProgressBar
             Grid.Row="1"
             Height="4"
-            Margin="0,0,0,10"
+            Margin="0,0,0,8"
             IsIndeterminate="True"
             Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibility}}" />
 
-        <TextBlock
+        <Border
             Grid.Row="2"
-            Margin="0,0,0,6"
+            Margin="0,0,0,12"
+            Padding="10"
+            Background="#F4F5F7"
+            CornerRadius="6">
+            <StackPanel>
+                <TextBlock
+                    Margin="0,0,0,6"
+                    FontWeight="SemiBold"
+                    Text="Новая комната" />
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*" />
+                        <ColumnDefinition Width="0.85*" />
+                        <ColumnDefinition Width="0.9*" />
+                        <ColumnDefinition Width="1.05*" />
+                        <ColumnDefinition Width="0.6*" />
+                        <ColumnDefinition Width="0.7*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Контакт" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Margin="8,0,0,0" Text="Алгоритм" />
+                    <TextBlock Grid.Row="0" Grid.Column="2" Margin="8,0,0,0" Text="Режим" />
+                    <TextBlock Grid.Row="0" Grid.Column="3" Margin="8,0,0,0" Text="Набивка" />
+                    <TextBlock Grid.Row="0" Grid.Column="4" Margin="8,0,0,0" Text="Ключ" />
+                    <TextBlock Grid.Row="0" Grid.Column="5" Margin="8,0,0,0" Text="Раунды" />
+
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="0"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Login"
+                        IsEnabled="{Binding IsNotBusy}"
+                        ItemsSource="{Binding AcceptedContacts}"
+                        SelectedItem="{Binding SelectedPartner}" />
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="1"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Title"
+                        IsEnabled="{Binding IsNotBusy}"
+                        ItemsSource="{Binding Algorithms}"
+                        SelectedValue="{Binding SelectedAlgorithm}"
+                        SelectedValuePath="Value" />
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="2"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Title"
+                        IsEnabled="{Binding IsNotBusy}"
+                        ItemsSource="{Binding Modes}"
+                        SelectedValue="{Binding SelectedMode}"
+                        SelectedValuePath="Value" />
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="3"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Title"
+                        IsEnabled="{Binding IsNotBusy}"
+                        ItemsSource="{Binding Paddings}"
+                        SelectedValue="{Binding SelectedPadding}"
+                        SelectedValuePath="Value" />
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="4"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Title"
+                        IsEnabled="{Binding IsNotBusy}"
+                        ItemsSource="{Binding KeySizes}"
+                        SelectedValue="{Binding SelectedKeySize}"
+                        SelectedValuePath="Value" />
+                    <ComboBox
+                        Grid.Row="1"
+                        Grid.Column="5"
+                        Margin="0,4,8,0"
+                        DisplayMemberPath="Title"
+                        IsEnabled="{Binding CanEditRounds}"
+                        ItemsSource="{Binding RoundOptions}"
+                        SelectedValue="{Binding SelectedRounds}"
+                        SelectedValuePath="Value" />
+                    <Button
+                        Grid.Row="1"
+                        Grid.Column="6"
+                        Margin="0,4,0,0"
+                        Padding="14,5"
+                        Command="{Binding CreateRoomCommand}"
+                        Content="Создать" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <TextBlock
+            Grid.Row="3"
+            Margin="0,0,0,4"
             FontWeight="SemiBold"
             Text="Активные комнаты" />
 
         <ListBox
-            Grid.Row="3"
+            Grid.Row="4"
             DisplayMemberPath="DisplayText"
             IsEnabled="{Binding IsNotBusy}"
             ItemsSource="{Binding ActiveRooms}"
             SelectedItem="{Binding SelectedActiveRoom}" />
 
         <StackPanel
-            Grid.Row="4"
-            Margin="0,8,0,14"
+            Grid.Row="5"
+            Margin="0,8,0,8"
             Orientation="Horizontal">
             <Button
                 Margin="0,0,8,0"
@@ -87,19 +187,52 @@
                 Content="Закрыть комнату" />
         </StackPanel>
 
+        <Grid Grid.Row="6" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox
+                Grid.Column="0"
+                MinHeight="34"
+                Margin="0,0,10,0"
+                Padding="8,6"
+                AcceptsReturn="True"
+                IsEnabled="{Binding IsNotBusy}"
+                Text="{Binding MessageText, UpdateSourceTrigger=PropertyChanged}"
+                TextWrapping="Wrap"
+                VerticalScrollBarVisibility="Auto" />
+            <Button
+                Grid.Column="1"
+                Padding="16,6"
+                Command="{Binding SendTextCommand}"
+                Content="Отправить текст" />
+        </Grid>
+
         <TextBlock
-            Grid.Row="5"
-            Margin="0,0,0,6"
+            Grid.Row="7"
+            Margin="0,0,0,4"
             FontWeight="SemiBold"
             Text="Приглашения" />
 
         <ListBox
-            Grid.Row="6"
-            MinHeight="90"
-            MaxHeight="150"
-            ItemsSource="{Binding PendingRooms}" />
+            Grid.Row="8"
+            MinHeight="70"
+            MaxHeight="120"
+            DisplayMemberPath="DisplayText"
+            IsEnabled="{Binding IsNotBusy}"
+            ItemsSource="{Binding PendingRooms}"
+            SelectedItem="{Binding SelectedPendingRoom}" />
 
-        <StackPanel Grid.Row="7" Margin="0,10,0,0">
+        <Button
+            Grid.Row="9"
+            Margin="0,8,0,8"
+            HorizontalAlignment="Left"
+            Padding="14,6"
+            Command="{Binding JoinRoomCommand}"
+            Content="Подключиться к приглашению" />
+
+        <StackPanel Grid.Row="10">
             <TextBlock
                 Foreground="#B42318"
                 Text="{Binding ErrorMessage}"

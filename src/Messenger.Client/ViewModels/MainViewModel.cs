@@ -12,12 +12,13 @@ public sealed class MainViewModel : ObservableObject
     public MainViewModel(
         IAuthApiClient authApi,
         IMessengerApiClient messengerApi,
-        SessionStore sessionStore)
+        SessionStore sessionStore,
+        RoomCryptoService roomCrypto)
     {
         _sessionStore = sessionStore;
         Auth = new AuthViewModel(authApi, sessionStore);
         Contacts = new ContactsViewModel(messengerApi, sessionStore);
-        Rooms = new RoomsViewModel(messengerApi, sessionStore);
+        Rooms = new RoomsViewModel(messengerApi, sessionStore, roomCrypto);
         Auth.PropertyChanged += OnAuthPropertyChanged;
         ShowContactsCommand = new RelayCommand(
             ShowContacts,

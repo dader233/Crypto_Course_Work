@@ -137,6 +137,71 @@ public sealed class RoomTests
                 DateTimeOffset.UtcNow));
     }
 
+    [Theory]
+    [InlineData(8, 12)]
+    [InlineData(64, 12)]
+    [InlineData(16, 0)]
+    [InlineData(16, 256)]
+    public void Create_RejectsUnsupportedRc5KeyOrRounds(
+        int keySizeBytes,
+        int rounds)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Room.Create(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            CreatorKey,
+            RoomAlgorithm.Rc5,
+            RoomCipherMode.Cbc,
+            RoomPadding.Pkcs7,
+            DateTimeOffset.UtcNow,
+            keySizeBytes,
+            rounds));
+    }
+
+    [Fact]
+    public void Create_AcceptsSupportedKeySizesAndRounds()
+    {
+        foreach (int keySize in new[] { 16, 24, 32 })
+        {
+            Room rc5 = Room.Create(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                CreatorKey,
+                RoomAlgorithm.Rc5,
+                RoomCipherMode.Cbc,
+                RoomPadding.Pkcs7,
+                DateTimeOffset.UtcNow,
+                keySize,
+                rounds: 1);
+            Assert.Equal(keySize, rc5.KeySizeBytes);
+            Assert.Equal(1, rc5.Rounds);
+
+            Room magenta = Room.Create(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                CreatorKey,
+                RoomAlgorithm.Magenta,
+                RoomCipherMode.Ctr,
+                RoomPadding.Iso10126,
+                DateTimeOffset.UtcNow,
+                keySize,
+                rounds: null);
+            Assert.Equal(keySize, magenta.KeySizeBytes);
+            Assert.Null(magenta.Rounds);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => Room.Create(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            CreatorKey,
+            RoomAlgorithm.Magenta,
+            RoomCipherMode.Cbc,
+            RoomPadding.Pkcs7,
+            DateTimeOffset.UtcNow,
+            16,
+            rounds: 8));
+    }
+
     private static Room CreateRoom()
     {
         return Room.Create(

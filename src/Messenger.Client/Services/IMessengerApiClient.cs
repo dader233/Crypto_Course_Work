@@ -1,4 +1,5 @@
 using Messenger.Contracts.Contacts;
+using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
 
 namespace Messenger.Client.Services;
@@ -45,6 +46,17 @@ public interface IMessengerApiClient
         string token,
         CancellationToken cancellationToken = default);
 
+    Task<RoomResponse> CreateRoomAsync(
+        string token,
+        CreateRoomRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<RoomResponse> JoinRoomAsync(
+        string token,
+        Guid roomId,
+        JoinRoomRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<RoomResponse> ConnectRoomAsync(
         string token,
         Guid roomId,
@@ -58,5 +70,11 @@ public interface IMessengerApiClient
     Task<RoomResponse> CloseRoomAsync(
         string token,
         Guid roomId,
+        CancellationToken cancellationToken = default);
+
+    Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
+        string token,
+        Guid roomId,
+        PublishEncryptedChunkRequest request,
         CancellationToken cancellationToken = default);
 }

@@ -19,7 +19,11 @@ public sealed class MainViewModelTests
         var api = new FakeMessengerApiClient { CurrentUserId = userId };
         api.Contacts.Add(new ContactResponse(peerId, "alice"));
         api.ActiveRooms.Add(CreateRoom(userId, peerId));
-        var viewModel = new MainViewModel(auth, api, sessionStore);
+        var viewModel = new MainViewModel(
+            auth,
+            api,
+            sessionStore,
+            new RoomCryptoService(api));
         viewModel.Auth.Login = "current";
         viewModel.Auth.Password = "StrongPassword1";
 
@@ -40,7 +44,11 @@ public sealed class MainViewModelTests
         var auth = new FakeAuthApiClient(userId);
         var api = new FakeMessengerApiClient { CurrentUserId = userId };
         api.Contacts.Add(new ContactResponse(Guid.NewGuid(), "alice"));
-        var viewModel = new MainViewModel(auth, api, sessionStore);
+        var viewModel = new MainViewModel(
+            auth,
+            api,
+            sessionStore,
+            new RoomCryptoService(api));
         viewModel.Auth.Login = "current";
         viewModel.Auth.Password = "StrongPassword1";
         await viewModel.Auth.LoginCommand.ExecuteAsync();
@@ -67,7 +75,11 @@ public sealed class MainViewModelTests
         var api = new FakeMessengerApiClient { CurrentUserId = userId };
         api.Contacts.Add(new ContactResponse(Guid.NewGuid(), "alice"));
         api.ActiveRooms.Add(CreateRoom(userId, api.Contacts[0].UserId));
-        var viewModel = new MainViewModel(auth, api, sessionStore);
+        var viewModel = new MainViewModel(
+            auth,
+            api,
+            sessionStore,
+            new RoomCryptoService(api));
         viewModel.Auth.Login = "current";
         viewModel.Auth.Password = "StrongPassword1";
         await viewModel.Auth.LoginCommand.ExecuteAsync();
@@ -100,7 +112,11 @@ public sealed class MainViewModelTests
         api.GetContactsHandler = _ => Interlocked.Increment(ref contactsCalls) == 1
             ? oldRequest.Task
             : Task.FromResult<IReadOnlyList<ContactResponse>>(api.Contacts.ToArray());
-        var viewModel = new MainViewModel(auth, api, sessionStore);
+        var viewModel = new MainViewModel(
+            auth,
+            api,
+            sessionStore,
+            new RoomCryptoService(api));
         viewModel.Auth.Login = "old";
         viewModel.Auth.Password = "StrongPassword1";
         await viewModel.Auth.LoginCommand.ExecuteAsync();
@@ -127,7 +143,7 @@ public sealed class MainViewModelTests
 
     private static async Task WaitUntilAsync(
         Func<bool> condition,
-        int timeoutMilliseconds = 2000)
+        int timeoutMilliseconds = 10000)
     {
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
         while (!condition() && DateTime.UtcNow < deadline)

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Messenger.Client.Services;
 using Messenger.Contracts.Contacts;
+using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
 
 namespace Messenger.Client.Tests;
@@ -166,6 +167,156 @@ public sealed class MessengerApiClientTests
         Assert.Equal(
             "http://localhost:5080/api/rooms/active",
             handler.Requests[1].Uri.ToString());
+    }
+
+    [Fact]
+    public async Task CreateRoomAsync_PostsPartnerPublicKeyAndParameters()
+    {
+        Guid creatorId = Guid.NewGuid();
+        Guid roomId = Guid.NewGuid();
+        var partnerId = Guid.NewGuid();
+        byte[] publicKey = Enumerable.Repeat((byte)0x42, 256).ToArray();
+        var handler = new Handler((request, _) =>
+        {
+            using JsonDocument body = JsonDocument.Parse(
+                request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            Assert.Equal(
+                "Rc5",
+                body.RootElement.GetProperty("algorithm").GetString());
+            Assert.Equal(
+                "Cbc",
+                body.RootElement.GetProperty("mode").GetString());
+            Assert.Equal(
+                "Pkcs7",
+                body.RootElement.GetProperty("padding").GetString());
+            Assert.Equal(
+                24,
+                body.RootElement.GetProperty("keySizeBytes").GetInt32());
+            Assert.Equal(
+                8,
+                body.RootElement.GetProperty("rounds").GetInt32());
+            return JsonResponse(
+                HttpStatusCode.Created,
+                new RoomResponse(
+                    roomId,
+                    creatorId,
+                    partnerId,
+                    publicKey,
+                    null,
+                    RoomAlgorithm.Rc5,
+                    RoomCipherMode.Cbc,
+                    RoomPadding.Pkcs7,
+                    RoomStatus.Pending,
+                    CreatorConnected: true,
+                    PartnerConnected: false,
+                    DateTimeOffset.UtcNow,
+                    null,
+                    null,
+                    24,
+                    8));
+        });
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(httpClient);
+
+        RoomResponse response = await client.CreateRoomAsync(
+            "token",
+            new CreateRoomRequest(
+                partnerId,
+                publicKey,
+                RoomAlgorithm.Rc5,
+                RoomCipherMode.Cbc,
+                RoomPadding.Pkcs7,
+                KeySizeBytes: 24,
+                Rounds: 8));
+
+        Request request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://localhost:5080/api/rooms", request.Uri.ToString());
+        Assert.Equal(roomId, response.RoomId);
+    }
+
+    [Fact]
+    public async Task JoinRoomAsync_PostsPartnerPublicKey()
+    {
+        Guid roomId = Guid.NewGuid();
+        Guid creatorId = Guid.NewGuid();
+        Guid partnerId = Guid.NewGuid();
+        byte[] publicKey = Enumerable.Repeat((byte)0x24, 256).ToArray();
+        var handler = new Handler((_, _) => JsonResponse(
+            HttpStatusCode.OK,
+            new RoomResponse(
+                roomId,
+                creatorId,
+                partnerId,
+                publicKey,
+                publicKey,
+                RoomAlgorithm.Magenta,
+                RoomCipherMode.Ctr,
+                RoomPadding.Iso10126,
+                RoomStatus.Active,
+                CreatorConnected: true,
+                PartnerConnected: true,
+                DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow,
+                null)));
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(httpClient);
+
+        RoomResponse response = await client.JoinRoomAsync(
+            "token",
+            roomId,
+            new JoinRoomRequest(publicKey));
+
+        Request request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.EndsWith(
+            $"/api/rooms/{roomId:D}/join",
+            request.Uri.ToString());
+        using JsonDocument body = JsonDocument.Parse(request.Body!);
+        Assert.True(body.RootElement.GetProperty("partnerPublicKey").GetBytesFromBase64().Length == 256);
+        Assert.Equal(RoomStatus.Active, response.Status);
+    }
+
+    [Fact]
+    public async Task PublishEncryptedChunkAsync_PostsOnlyEncryptedFields()
+    {
+        Guid roomId = Guid.NewGuid();
+        Guid messageId = Guid.NewGuid();
+        byte[] iv = [1, 2, 3, 4, 5, 6, 7, 8];
+        byte[] ciphertext = Enumerable.Repeat((byte)0x55, 16).ToArray();
+        var handler = new Handler((_, _) => JsonResponse(
+            HttpStatusCode.Accepted,
+            new PublishEncryptedChunkResponse(messageId, "queued")));
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(httpClient);
+
+        PublishEncryptedChunkResponse response =
+            await client.PublishEncryptedChunkAsync(
+                "token",
+                roomId,
+                new PublishEncryptedChunkRequest(
+                    messageId,
+                    EncryptedPayloadKind.Text,
+                    null,
+                    0,
+                    1,
+                    iv,
+                    null,
+                    ciphertext));
+
+        Request request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.EndsWith(
+            $"/api/rooms/{roomId:D}/chunks",
+            request.Uri.ToString());
+        using JsonDocument body = JsonDocument.Parse(request.Body!);
+        Assert.Equal(
+            "Text",
+            body.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(
+            Convert.ToBase64String(ciphertext),
+            body.RootElement.GetProperty("ciphertext").GetString());
+        Assert.Equal("queued", response.Status);
     }
 
     [Fact]

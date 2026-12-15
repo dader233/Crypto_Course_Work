@@ -1,5 +1,6 @@
 using System.Net.Http;
 using Messenger.Contracts.Contacts;
+using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
 
 namespace Messenger.Client.Services;
@@ -107,6 +108,31 @@ public sealed class MessengerApiClient : IMessengerApiClient
             cancellationToken);
     }
 
+    public Task<RoomResponse> CreateRoomAsync(
+        string token,
+        CreateRoomRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return _transport.PostAsync<RoomResponse>(
+            "api/rooms",
+            token,
+            request,
+            cancellationToken);
+    }
+
+    public Task<RoomResponse> JoinRoomAsync(
+        string token,
+        Guid roomId,
+        JoinRoomRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return _transport.PostAsync<RoomResponse>(
+            $"api/rooms/{roomId:D}/join",
+            token,
+            request,
+            cancellationToken);
+    }
+
     public Task<RoomResponse> ConnectRoomAsync(
         string token,
         Guid roomId,
@@ -140,6 +166,19 @@ public sealed class MessengerApiClient : IMessengerApiClient
             roomId,
             "close",
             token,
+            cancellationToken);
+    }
+
+    public Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
+        string token,
+        Guid roomId,
+        PublishEncryptedChunkRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        return _transport.PostAsync<PublishEncryptedChunkResponse>(
+            $"api/rooms/{roomId:D}/chunks",
+            token,
+            request,
             cancellationToken);
     }
 

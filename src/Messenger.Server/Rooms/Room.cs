@@ -26,6 +26,10 @@ public sealed class Room
 
     public RoomPadding Padding { get; private set; }
 
+    public int KeySizeBytes { get; private set; }
+
+    public int? Rounds { get; private set; }
+
     public RoomStatus Status { get; private set; }
 
     public bool CreatorConnected { get; private set; }
@@ -45,7 +49,9 @@ public sealed class Room
         RoomAlgorithm algorithm,
         RoomCipherMode mode,
         RoomPadding padding,
-        DateTimeOffset createdAtUtc)
+        DateTimeOffset createdAtUtc,
+        int keySizeBytes = 16,
+        int? rounds = null)
     {
         if (creatorId == Guid.Empty
             || partnerId == Guid.Empty
@@ -56,6 +62,10 @@ public sealed class Room
 
         ValidatePublicKey(creatorPublicKey);
         ValidateParameters(algorithm, mode, padding);
+        int? effectiveRounds = algorithm == RoomAlgorithm.Rc5 && rounds is null
+            ? 12
+            : rounds;
+        ValidateCryptoParameters(algorithm, keySizeBytes, effectiveRounds);
 
         return new Room
         {
@@ -66,6 +76,8 @@ public sealed class Room
             Algorithm = algorithm,
             Mode = mode,
             Padding = padding,
+            KeySizeBytes = keySizeBytes,
+            Rounds = effectiveRounds,
             Status = RoomStatus.Pending,
             CreatorConnected = true,
             CreatedAtUtc = createdAtUtc
@@ -159,6 +171,37 @@ public sealed class Room
         {
             throw new ArgumentOutOfRangeException(
                 "Параметры шифрования комнаты не поддерживаются.");
+        }
+    }
+
+    public static bool AreValidCryptoParameters(
+        RoomAlgorithm algorithm,
+        int keySizeBytes,
+        int? rounds)
+    {
+        if (keySizeBytes is not (16 or 24 or 32))
+        {
+            return false;
+        }
+
+        return algorithm switch
+        {
+            RoomAlgorithm.Rc5 => rounds is >= 1 and <= 255,
+            RoomAlgorithm.Magenta => rounds is null,
+            _ => false
+        };
+    }
+
+    private static void ValidateCryptoParameters(
+        RoomAlgorithm algorithm,
+        int keySizeBytes,
+        int? rounds)
+    {
+        if (!AreValidCryptoParameters(algorithm, keySizeBytes, rounds))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(keySizeBytes),
+                "Параметры ключа или раундов не поддерживаются выбранным алгоритмом.");
         }
     }
 }

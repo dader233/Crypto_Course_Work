@@ -5,7 +5,9 @@ public sealed record CreateRoomRequest(
     byte[] CreatorPublicKey,
     RoomAlgorithm Algorithm,
     RoomCipherMode Mode,
-    RoomPadding Padding);
+    RoomPadding Padding,
+    int KeySizeBytes = 16,
+    int? Rounds = 12);
 
 public sealed record JoinRoomRequest(byte[] PartnerPublicKey);
 
@@ -23,7 +25,9 @@ public sealed record RoomResponse(
     bool PartnerConnected,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? ActivatedAtUtc,
-    DateTimeOffset? ClosedAtUtc);
+    DateTimeOffset? ClosedAtUtc,
+    int KeySizeBytes = 16,
+    int? Rounds = 12);
 
 public enum RoomStatus
 {

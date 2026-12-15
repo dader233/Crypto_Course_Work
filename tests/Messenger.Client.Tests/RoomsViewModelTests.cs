@@ -3,6 +3,7 @@ using Messenger.Client.Tests.Fakes;
 using Messenger.Client.ViewModels;
 using Messenger.Contracts.Auth;
 using Messenger.Contracts.Contacts;
+using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
 
 namespace Messenger.Client.Tests;
@@ -64,7 +65,7 @@ public sealed class RoomsViewModelTests
         Assert.Contains("MAGENTA / Random Delta / ISO 10126", bobRoom.DisplayText);
         Assert.Contains(
             "ожидает подключения",
-            Assert.Single(viewModel.PendingRooms));
+            Assert.Single(viewModel.PendingRooms).DisplayText);
     }
 
     [Fact]
@@ -96,6 +97,9 @@ public sealed class RoomsViewModelTests
         Assert.True(viewModel.DisconnectCommand.CanExecute(null));
         await viewModel.DisconnectCommand.ExecuteAsync();
         Assert.Contains($"disconnect:{room.RoomId:D}", api.Calls);
+        viewModel.SelectedActiveRoom = viewModel.ActiveRooms[0];
+        viewModel.MessageText = "text";
+        Assert.False(viewModel.SendTextCommand.CanExecute(null));
     }
 
     [Fact]
@@ -191,18 +195,152 @@ public sealed class RoomsViewModelTests
         Assert.Contains("Сеть недоступна", viewModel.ErrorMessage);
     }
 
+    [Fact]
+    public async Task CreateJoinAndSendText_UsesDhKeyAndEncryptedRequest()
+    {
+        Guid creatorId = Guid.NewGuid();
+        Guid partnerId = Guid.NewGuid();
+        RoomResponse? created = null;
+        var api = new FakeMessengerApiClient();
+        api.Contacts.AddRange(
+        [
+            new ContactResponse(creatorId, "creator"),
+            new ContactResponse(partnerId, "partner")
+        ]);
+        api.CreateRoomHandler = (_, request) =>
+        {
+            created = new RoomResponse(
+                Guid.NewGuid(),
+                creatorId,
+                partnerId,
+                request.CreatorPublicKey.ToArray(),
+                null,
+                request.Algorithm,
+                request.Mode,
+                request.Padding,
+                RoomStatus.Pending,
+                CreatorConnected: true,
+                PartnerConnected: false,
+                DateTimeOffset.UtcNow,
+                null,
+                null,
+                request.KeySizeBytes,
+                request.Rounds);
+            api.PendingRooms.Add(created);
+            return Task.FromResult(created);
+        };
+        api.JoinRoomHandler = (_, _, request) =>
+        {
+            RoomResponse active = created! with
+            {
+                PartnerPublicKey = request.PartnerPublicKey.ToArray(),
+                Status = RoomStatus.Active,
+                PartnerConnected = true,
+                ActivatedAtUtc = DateTimeOffset.UtcNow
+            };
+            api.PendingRooms.Remove(created!);
+            api.ActiveRooms.Add(active);
+            return Task.FromResult(active);
+        };
+        var creatorStore = CreateSessionStore(creatorId, "creator");
+        var partnerStore = CreateSessionStore(partnerId, "partner");
+        using var creatorCrypto = new RoomCryptoService(api);
+        using var partnerCrypto = new RoomCryptoService(api);
+        var creatorVm = new RoomsViewModel(api, creatorStore, creatorCrypto);
+        var partnerVm = new RoomsViewModel(api, partnerStore, partnerCrypto);
+        await creatorVm.RefreshCommand.ExecuteAsync();
+        creatorVm.SelectedPartner = creatorVm.AcceptedContacts.Single(
+            item => item.Login == "partner");
+
+        await creatorVm.CreateRoomCommand.ExecuteAsync();
+
+        Assert.Contains("создана", creatorVm.StatusMessage);
+        Assert.Single(creatorVm.PendingRooms);
+        Assert.False(creatorCrypto.HasSessionKey(created!.RoomId));
+
+        await partnerVm.RefreshCommand.ExecuteAsync();
+        partnerVm.SelectedPendingRoom = Assert.Single(partnerVm.PendingRooms);
+        await partnerVm.JoinRoomCommand.ExecuteAsync();
+
+        Assert.Contains("Сеансовый ключ согласован", partnerVm.StatusMessage);
+        Assert.True(partnerCrypto.HasSessionKey(created.RoomId));
+
+        await creatorVm.RefreshCommand.ExecuteAsync();
+        RoomItem creatorRoom = Assert.Single(creatorVm.ActiveRooms);
+        Assert.True(creatorRoom.HasSessionKey);
+        Assert.True(creatorCrypto.HasSessionKey(created.RoomId));
+
+        const string message = "Зашифрованный текст 17";
+        creatorVm.SelectedActiveRoom = creatorRoom;
+        creatorVm.MessageText = message;
+        await creatorVm.SendTextCommand.ExecuteAsync();
+
+        PublishEncryptedChunkRequest request = Assert.Single(api.PublishedChunks);
+        Assert.Equal(EncryptedPayloadKind.Text, request.Kind);
+        Assert.Equal(message, partnerCrypto.DecryptText(
+            created.RoomId,
+            created.Algorithm,
+            created.Mode,
+            created.Padding,
+            request.InitializationVector,
+            request.Delta ?? [],
+            request.Ciphertext));
+        Assert.Equal(string.Empty, creatorVm.MessageText);
+        Assert.Equal("Сообщение зашифровано и отправлено.", creatorVm.StatusMessage);
+
+        await creatorVm.CloseRoomCommand.ExecuteAsync();
+        Assert.False(creatorCrypto.HasSessionKey(created.RoomId));
+        await partnerVm.RefreshCommand.ExecuteAsync();
+        Assert.False(partnerCrypto.HasSessionKey(created.RoomId));
+        Assert.Empty(partnerVm.ActiveRooms);
+    }
+
+    [Fact]
+    public async Task SendText_WithoutSessionKey_ShowsSafeError()
+    {
+        Guid userId = Guid.NewGuid();
+        var api = new FakeMessengerApiClient { CurrentUserId = userId };
+        api.ActiveRooms.Add(CreateRoom(
+            userId,
+            Guid.NewGuid(),
+            RoomStatus.Active,
+            creatorConnected: true,
+            partnerConnected: true));
+        var viewModel = CreateViewModel(api, userId, out _);
+        await viewModel.RefreshCommand.ExecuteAsync();
+        viewModel.SelectedActiveRoom = viewModel.ActiveRooms[0];
+        viewModel.MessageText = "text";
+
+        await viewModel.SendTextCommand.ExecuteAsync();
+
+        Assert.Contains("Сеансовый ключ", viewModel.ErrorMessage);
+        Assert.Empty(api.PublishedChunks);
+    }
+
     private static RoomsViewModel CreateViewModel(
         FakeMessengerApiClient api,
         Guid currentUserId,
         out SessionStore sessionStore)
     {
         sessionStore = new SessionStore();
-        sessionStore.Set(new AuthResponse(
-            "token",
-            DateTimeOffset.UtcNow.AddHours(8),
-            new AuthUserResponse(currentUserId, "current")));
+        sessionStore.Set(CreateSession(currentUserId, "current"));
         api.CurrentUserId = currentUserId;
-        return new RoomsViewModel(api, sessionStore);
+        return new RoomsViewModel(api, sessionStore, new RoomCryptoService(api));
+    }
+
+    private static SessionStore CreateSessionStore(Guid userId, string login)
+    {
+        var store = new SessionStore();
+        store.Set(CreateSession(userId, login));
+        return store;
+    }
+
+    private static AuthResponse CreateSession(Guid userId, string login)
+    {
+        return new AuthResponse(
+            $"token-{userId:D}",
+            DateTimeOffset.UtcNow.AddHours(8),
+            new AuthUserResponse(userId, login));
     }
 
     private static RoomResponse CreateRoom(

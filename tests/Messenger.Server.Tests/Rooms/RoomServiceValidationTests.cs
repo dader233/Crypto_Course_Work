@@ -58,6 +58,32 @@ public sealed class RoomServiceValidationTests
         Assert.Equal(RoomResultStatus.InvalidInput, result.Status);
     }
 
+    [Fact]
+    public async Task CreateAsync_RejectsUnsupportedKeyParametersBeforeDatabaseAccess()
+    {
+        await using MessengerDbContext database = CreateContext();
+        await using RabbitMqPublisher publisher = CreatePublisher();
+        var service = new RoomService(
+            database,
+            publisher,
+            new WebSocketConnectionHub(),
+            NullLogger<RoomService>.Instance);
+
+        RoomResult<RoomResponse> result = await service.CreateAsync(
+            Guid.NewGuid(),
+            new CreateRoomRequest(
+                Guid.NewGuid(),
+                Enumerable.Repeat((byte)0x20, Room.PublicKeySizeBytes).ToArray(),
+                RoomAlgorithm.Rc5,
+                RoomCipherMode.Cbc,
+                RoomPadding.Pkcs7,
+                KeySizeBytes: 8,
+                Rounds: 12),
+            CancellationToken.None);
+
+        Assert.Equal(RoomResultStatus.InvalidInput, result.Status);
+    }
+
     private static MessengerDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<MessengerDbContext>()

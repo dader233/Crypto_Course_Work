@@ -40,6 +40,11 @@ public sealed class MessengerDbContextTests
         Assert.Contains(
             migrations,
             migration => migration.EndsWith("_AddRooms", StringComparison.Ordinal));
+        Assert.Contains(
+            migrations,
+            migration => migration.EndsWith(
+                "_AddRoomCryptoParameters",
+                StringComparison.Ordinal));
     }
 
     [Fact]
@@ -78,6 +83,12 @@ public sealed class MessengerDbContextTests
         Assert.NotNull(roomEntity);
         Assert.Equal("rooms", roomEntity.GetTableName());
         Assert.Equal(2, roomEntity.GetForeignKeys().Count());
+        Assert.Contains(
+            roomEntity.GetProperties(),
+            property => property.Name == nameof(Room.KeySizeBytes));
+        Assert.Contains(
+            roomEntity.GetProperties(),
+            property => property.Name == nameof(Room.Rounds));
     }
 
     [Fact]

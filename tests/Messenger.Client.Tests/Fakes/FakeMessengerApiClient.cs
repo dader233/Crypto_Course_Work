@@ -1,5 +1,6 @@
 using Messenger.Client.Services;
 using Messenger.Contracts.Contacts;
+using Messenger.Contracts.Delivery;
 using Messenger.Contracts.Rooms;
 
 namespace Messenger.Client.Tests.Fakes;
@@ -18,9 +19,15 @@ internal sealed class FakeMessengerApiClient : IMessengerApiClient
 
     public List<string> Calls { get; } = [];
 
+    public List<PublishEncryptedChunkRequest> PublishedChunks { get; } = [];
+
     public Guid? CurrentUserId { get; set; }
 
     public Func<string, Task<IReadOnlyList<ContactResponse>>>? GetContactsHandler { get; set; }
+
+    public Func<string, CreateRoomRequest, Task<RoomResponse>>? CreateRoomHandler { get; set; }
+
+    public Func<string, Guid, JoinRoomRequest, Task<RoomResponse>>? JoinRoomHandler { get; set; }
 
     public Task<IReadOnlyList<ContactResponse>> GetContactsAsync(
         string token,
@@ -100,6 +107,44 @@ internal sealed class FakeMessengerApiClient : IMessengerApiClient
         return Task.FromResult<IReadOnlyList<RoomResponse>>(ActiveRooms.ToArray());
     }
 
+    public Task<RoomResponse> CreateRoomAsync(
+        string token,
+        CreateRoomRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Calls.Add("create-room");
+        return CreateRoomHandler is not null
+            ? CreateRoomHandler(token, request)
+            : Task.FromResult(new RoomResponse(
+                Guid.NewGuid(),
+                CurrentUserId ?? Guid.NewGuid(),
+                request.PartnerId,
+                request.CreatorPublicKey,
+                null,
+                request.Algorithm,
+                request.Mode,
+                request.Padding,
+                RoomStatus.Pending,
+                CreatorConnected: true,
+                PartnerConnected: false,
+                DateTimeOffset.UtcNow,
+                null,
+                null));
+    }
+
+    public Task<RoomResponse> JoinRoomAsync(
+        string token,
+        Guid roomId,
+        JoinRoomRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Calls.Add($"join-room:{roomId:D}");
+        return JoinRoomHandler is not null
+            ? JoinRoomHandler(token, roomId, request)
+            : throw new InvalidOperationException(
+                "Для теста не настроен JoinRoomHandler.");
+    }
+
     public Task<RoomResponse> ConnectRoomAsync(
         string token,
         Guid roomId,
@@ -127,6 +172,19 @@ internal sealed class FakeMessengerApiClient : IMessengerApiClient
         RoomResponse room = ActiveRooms.Single(item => item.RoomId == roomId);
         ActiveRooms.Remove(room);
         return Task.FromResult(room);
+    }
+
+    public Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
+        string token,
+        Guid roomId,
+        PublishEncryptedChunkRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Calls.Add($"publish:{roomId:D}");
+        PublishedChunks.Add(request);
+        return Task.FromResult(new PublishEncryptedChunkResponse(
+            request.MessageId,
+            "queued"));
     }
 
     private RoomResponse SetConnected(Guid roomId, bool connected)

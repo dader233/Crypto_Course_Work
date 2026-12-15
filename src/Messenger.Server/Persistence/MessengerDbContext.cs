@@ -165,6 +165,11 @@ public sealed class MessengerDbContext(DbContextOptions<MessengerDbContext> opti
                 .HasConversion<string>()
                 .HasMaxLength(16)
                 .IsRequired();
+            entity.Property(room => room.KeySizeBytes)
+                .HasColumnName("key_size_bytes")
+                .IsRequired();
+            entity.Property(room => room.Rounds)
+                .HasColumnName("rounds");
             entity.Property(room => room.Status)
                 .HasColumnName("status")
                 .HasConversion<string>()

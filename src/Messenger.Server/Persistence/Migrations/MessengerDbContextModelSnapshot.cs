@@ -190,6 +190,10 @@ namespace Messenger.Server.Persistence.Migrations
                         .HasColumnType("bytea")
                         .HasColumnName("creator_public_key");
 
+                    b.Property<int>("KeySizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("key_size_bytes");
+
                     b.Property<string>("Mode")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -213,6 +217,10 @@ namespace Messenger.Server.Persistence.Migrations
                     b.Property<byte[]>("PartnerPublicKey")
                         .HasColumnType("bytea")
                         .HasColumnName("partner_public_key");
+
+                    b.Property<int?>("Rounds")
+                        .HasColumnType("integer")
+                        .HasColumnName("rounds");
 
                     b.Property<string>("Status")
                         .IsRequired()

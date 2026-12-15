@@ -38,6 +38,15 @@ public sealed class RoomService(
                 "Выбранные параметры шифрования не поддерживаются.");
         }
 
+        if (!Room.AreValidCryptoParameters(
+                request.Algorithm,
+                request.KeySizeBytes,
+                request.Rounds))
+        {
+            return InvalidInput<RoomResponse>(
+                "Размер ключа или число раундов не поддерживаются выбранным алгоритмом.");
+        }
+
         (Guid lowId, Guid highId) =
             ContactRelationship.CanonicalPair(creatorId, request.PartnerId);
         bool isAcceptedContact = await database.Contacts.AnyAsync(
@@ -59,7 +68,9 @@ public sealed class RoomService(
             request.Algorithm,
             request.Mode,
             request.Padding,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            request.KeySizeBytes,
+            request.Rounds);
         database.Rooms.Add(room);
         await database.SaveChangesAsync(cancellationToken);
         return Success(ToResponse(room));
@@ -289,7 +300,9 @@ public sealed class RoomService(
             room.PartnerConnected,
             room.CreatedAtUtc,
             room.ActivatedAtUtc,
-            room.ClosedAtUtc);
+            room.ClosedAtUtc,
+            room.KeySizeBytes,
+            room.Rounds);
     }
 
     private static bool IsValidPublicKey(byte[]? publicKey)
