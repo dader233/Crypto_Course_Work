@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http;
 using System.Net.WebSockets;
 using Messenger.Client.LocalStorage;
 using Messenger.Client.Services;
@@ -332,7 +334,9 @@ public sealed class ClientDeliveryServiceTests
             byte[][] sent = transport.SentFrames.ToArray();
 
             Assert.Equal("Следующее сообщение", received.Text);
-            Assert.Empty(failures);
+            Assert.All(
+                failures,
+                status => Assert.Contains("активно", status));
             Assert.True(DeliveryFrameCodec.TryReadReject(
                 sent[1],
                 out DeliveryReject? rejection,
@@ -386,8 +390,15 @@ public sealed class ClientDeliveryServiceTests
                     fixture.History,
                     emptyCrypto,
                     api: null,
-                    _ => transport);
-                delivery.Failed += message => failed.TrySetResult(message);
+                    _ => transport,
+                    HoldReconnectAsync);
+                delivery.Failed += message =>
+                {
+                    if (message.Contains("не подтверждён", StringComparison.Ordinal))
+                    {
+                        failed.TrySetResult(message);
+                    }
+                };
 
                 await delivery.StartAsync([fixture.RoomId]);
                 await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -452,15 +463,139 @@ public sealed class ClientDeliveryServiceTests
     }
 
     [Fact]
-    public async Task ServerClose_ChangesBackgroundStatusAndStopsSocket()
+    public async Task InitialConnectFailure_RetriesAndBecomesActive()
     {
         string directory = CreateTempDirectory();
         try
         {
             await using Fixture fixture = await CreateFixtureAsync(directory);
-            var transport = new ScriptedDeliveryTransport();
-            transport.EnqueueClose();
-            var failed = new TaskCompletionSource<string>(
+            var first = new ScriptedDeliveryTransport
+            {
+                ConnectFailure = new WebSocketException(
+                    "Временный отказ WebSocket.")
+            };
+            var second = new ScriptedDeliveryTransport();
+            int transportIndex = 0;
+            int delayCalls = 0;
+            var statuses = new ConcurrentQueue<string>();
+            await using var delivery = new ClientDeliveryService(
+                "token",
+                fixture.CreatorId,
+                fixture.History,
+                fixture.CreatorCrypto,
+                fixture.Api,
+                _ => Interlocked.Increment(ref transportIndex) == 1
+                    ? first
+                    : second,
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref delayCalls);
+                    return Task.CompletedTask;
+                });
+            delivery.Failed += statuses.Enqueue;
+
+            await delivery.StartAsync([fixture.RoomId]);
+            byte[] readyFrame = await second.WaitForSentAsync(
+                1,
+                TimeSpan.FromSeconds(2));
+            await WaitUntilAsync(
+                () => statuses.Any(status => status.Contains(
+                    "активно",
+                    StringComparison.Ordinal)),
+                TimeSpan.FromSeconds(2));
+
+            Assert.Equal(1, first.ConnectAttempts);
+            Assert.Equal(1, second.ConnectAttempts);
+            Assert.True(first.Disposed);
+            Assert.Equal(1, Volatile.Read(ref delayCalls));
+            Assert.True(DeliveryFrameCodec.TryReadReady(
+                readyFrame,
+                out DeliveryReady? ready,
+                out string error),
+                error);
+            Assert.NotNull(ready);
+            Assert.Equal([fixture.RoomId], ready.RoomIds);
+            Assert.Contains(
+                statuses,
+                status => status.Contains(
+                    "восстанавливается",
+                    StringComparison.Ordinal));
+        }
+        finally
+        {
+            DeleteTempDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task UnauthorizedConnect_StopsReconnectWithSessionStatus()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            await using Fixture fixture = await CreateFixtureAsync(directory);
+            var transport = new ScriptedDeliveryTransport
+            {
+                ConnectFailure = new WebSocketException(
+                    "Unauthorized",
+                    new HttpRequestException(
+                        "Unauthorized",
+                        inner: null,
+                        statusCode: HttpStatusCode.Unauthorized))
+            };
+            int transportsCreated = 0;
+            int delayCalls = 0;
+            var statuses = new ConcurrentQueue<string>();
+            await using var delivery = new ClientDeliveryService(
+                "token",
+                fixture.CreatorId,
+                fixture.History,
+                fixture.CreatorCrypto,
+                fixture.Api,
+                _ =>
+                {
+                    Interlocked.Increment(ref transportsCreated);
+                    return transport;
+                },
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref delayCalls);
+                    return Task.CompletedTask;
+                });
+            delivery.Failed += statuses.Enqueue;
+
+            await delivery.StartAsync([fixture.RoomId]);
+
+            Assert.Equal(1, Volatile.Read(ref transportsCreated));
+            Assert.Equal(0, Volatile.Read(ref delayCalls));
+            Assert.Contains(
+                statuses,
+                status => status.Contains(
+                    "Сессия истекла",
+                    StringComparison.Ordinal));
+            Assert.True(transport.Disposed);
+        }
+        finally
+        {
+            DeleteTempDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task ThrowingStatusSubscriber_DoesNotStopReconnect()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            await using Fixture fixture = await CreateFixtureAsync(directory);
+            var first = new ScriptedDeliveryTransport
+            {
+                ConnectFailure = new WebSocketException(
+                    "Временный отказ.")
+            };
+            var second = new ScriptedDeliveryTransport();
+            int transportIndex = 0;
+            var activeStatus = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             await using var delivery = new ClientDeliveryService(
                 "token",
@@ -468,15 +603,102 @@ public sealed class ClientDeliveryServiceTests
                 fixture.History,
                 fixture.CreatorCrypto,
                 fixture.Api,
-                _ => transport);
-            delivery.Failed += message => failed.TrySetResult(message);
+                _ => Interlocked.Increment(ref transportIndex) == 1
+                    ? first
+                    : second,
+                (_, _) => Task.CompletedTask);
+            delivery.Failed += _ => throw new InvalidOperationException(
+                "Ошибка внешнего подписчика.");
+            delivery.Failed += status =>
+            {
+                if (status.Contains("активно", StringComparison.Ordinal))
+                {
+                    activeStatus.TrySetResult();
+                }
+            };
 
             await delivery.StartAsync([fixture.RoomId]);
-            string status = await failed.Task.WaitAsync(
-                TimeSpan.FromSeconds(5));
+            await second.WaitForSentAsync(1, TimeSpan.FromSeconds(2));
+            await activeStatus.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-            Assert.Contains("закрыто сервером", status);
-            Assert.False(transport.IsOpen);
+            Assert.Equal(2, transportIndex);
+            Assert.True(second.IsOpen);
+        }
+        finally
+        {
+            DeleteTempDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task ServerClose_ReconnectsAndRestoresLatestReadyRooms()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            await using Fixture fixture = await CreateFixtureAsync(directory);
+            Guid secondRoomId = Guid.NewGuid();
+            var first = new ScriptedDeliveryTransport();
+            first.EnqueueClose();
+            var second = new ScriptedDeliveryTransport();
+            int transportIndex = 0;
+            IDeliveryTransport NextTransport()
+            {
+                return Interlocked.Increment(ref transportIndex) == 1
+                    ? first
+                    : second;
+            }
+
+            var delayReached = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseDelay = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var statuses = new ConcurrentQueue<string>();
+            await using var delivery = new ClientDeliveryService(
+                "token",
+                fixture.CreatorId,
+                fixture.History,
+                fixture.CreatorCrypto,
+                fixture.Api,
+                _ => NextTransport(),
+                (_, cancellationToken) =>
+                {
+                    delayReached.TrySetResult();
+                    return releaseDelay.Task.WaitAsync(cancellationToken);
+                });
+            delivery.Failed += statuses.Enqueue;
+
+            await delivery.StartAsync([fixture.RoomId]);
+            await first.WaitForSentAsync(1, TimeSpan.FromSeconds(2));
+            await delayReached.Task.WaitAsync(
+                TimeSpan.FromSeconds(5));
+            await delivery.UpdateReadyRoomsAsync([secondRoomId]);
+            releaseDelay.TrySetResult();
+            byte[] restoredReady = await second.WaitForSentAsync(
+                1,
+                TimeSpan.FromSeconds(2));
+
+            Assert.True(DeliveryFrameCodec.TryReadReady(
+                restoredReady,
+                out DeliveryReady? ready,
+                out string error),
+                error);
+            Assert.NotNull(ready);
+            Assert.Equal([secondRoomId], ready.RoomIds);
+            await WaitUntilAsync(
+                () => statuses.Count(
+                    status => status.Contains(
+                        "активно",
+                        StringComparison.Ordinal)) >= 2,
+                TimeSpan.FromSeconds(2));
+            Assert.True(first.Disposed);
+            Assert.Contains(
+                statuses,
+                status => status.Contains(
+                    "закрыто сервером",
+                    StringComparison.Ordinal));
+            await delivery.StopAsync();
+            Assert.True(second.Disposed);
         }
         finally
         {
@@ -522,6 +744,51 @@ public sealed class ClientDeliveryServiceTests
     }
 
     [Fact]
+    public async Task Stop_DuringReconnectBackoff_DoesNotOpenAnotherTransport()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            await using Fixture fixture = await CreateFixtureAsync(directory);
+            var transport = new ScriptedDeliveryTransport();
+            transport.EnqueueClose();
+            int transportsCreated = 0;
+            var backoffStarted = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var delivery = new ClientDeliveryService(
+                "token",
+                fixture.CreatorId,
+                fixture.History,
+                fixture.CreatorCrypto,
+                fixture.Api,
+                _ =>
+                {
+                    Interlocked.Increment(ref transportsCreated);
+                    return transport;
+                },
+                (_, cancellationToken) =>
+                {
+                    backoffStarted.TrySetResult();
+                    return Task.Delay(
+                        Timeout.InfiniteTimeSpan,
+                        cancellationToken);
+                });
+
+            await delivery.StartAsync([fixture.RoomId]);
+            await backoffStarted.Task.WaitAsync(
+                TimeSpan.FromSeconds(5));
+            await delivery.StopAsync();
+
+            Assert.Equal(1, Volatile.Read(ref transportsCreated));
+            Assert.True(transport.Disposed);
+        }
+        finally
+        {
+            DeleteTempDirectory(directory);
+        }
+    }
+
+    [Fact]
     public async Task FileWriteDenied_LeavesFragmentUnconfirmedAndReportsFailure()
     {
         string directory = CreateTempDirectory();
@@ -553,8 +820,15 @@ public sealed class ClientDeliveryServiceTests
                 fixture.History,
                 fixture.CreatorCrypto,
                 fixture.Api,
-                _ => transport);
-            delivery.Failed += message => failed.TrySetResult(message);
+                _ => transport,
+                HoldReconnectAsync);
+            delivery.Failed += message =>
+            {
+                if (message.Contains("не подтверждён", StringComparison.Ordinal))
+                {
+                    failed.TrySetResult(message);
+                }
+            };
 
             await delivery.StartAsync([fixture.RoomId]);
             string status = await failed.Task.WaitAsync(
@@ -576,7 +850,7 @@ public sealed class ClientDeliveryServiceTests
     }
 
     [Fact]
-    public async Task UnexpectedReceiveFailure_ReportsStoppedStatus()
+    public async Task UnexpectedReceiveFailure_ReportsReconnectStatus()
     {
         string directory = CreateTempDirectory();
         try
@@ -593,14 +867,21 @@ public sealed class ClientDeliveryServiceTests
                 fixture.History,
                 fixture.CreatorCrypto,
                 fixture.Api,
-                _ => transport);
-            delivery.Failed += message => failed.TrySetResult(message);
+                _ => transport,
+                HoldReconnectAsync);
+            delivery.Failed += message =>
+            {
+                if (message.Contains("Переподключение", StringComparison.Ordinal))
+                {
+                    failed.TrySetResult(message);
+                }
+            };
 
             await delivery.StartAsync([fixture.RoomId]);
             string status = await failed.Task.WaitAsync(
                 TimeSpan.FromSeconds(5));
 
-            Assert.Contains("остановлено", status);
+            Assert.Contains("внутренней ошибкой", status);
             Assert.False(transport.IsOpen);
         }
         finally
@@ -789,6 +1070,26 @@ public sealed class ClientDeliveryServiceTests
         return path;
     }
 
+    private static Task HoldReconnectAsync(
+        TimeSpan _,
+        CancellationToken cancellationToken)
+    {
+        return Task.Delay(
+            Timeout.InfiniteTimeSpan,
+            cancellationToken);
+    }
+
+    private static async Task WaitUntilAsync(
+        Func<bool> condition,
+        TimeSpan timeout)
+    {
+        using var cancellation = new CancellationTokenSource(timeout);
+        while (!condition())
+        {
+            await Task.Delay(10, cancellation.Token);
+        }
+    }
+
     private static void DeleteTempDirectory(string path)
     {
         if (Directory.Exists(path))
@@ -822,13 +1123,21 @@ public sealed class ClientDeliveryServiceTests
         private readonly CancellationTokenSource _closed = new();
         private int _open;
         private int _aborted;
+        private int _disposed;
+        private int _connectAttempts;
 
         public ConcurrentQueue<byte[]> SentFrames { get; } = new();
 
         public bool BlockConnect { get; init; }
 
+        public Exception? ConnectFailure { get; init; }
+
         public TaskCompletionSource ConnectStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int ConnectAttempts => Volatile.Read(ref _connectAttempts);
+
+        public bool Disposed => Volatile.Read(ref _disposed) == 1;
 
         public bool IsOpen => Volatile.Read(ref _open) == 1
             && !_closed.IsCancellationRequested;
@@ -837,7 +1146,13 @@ public sealed class ClientDeliveryServiceTests
 
         public async Task ConnectAsync(CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _connectAttempts);
             ConnectStarted.TrySetResult();
+            if (ConnectFailure is not null)
+            {
+                throw ConnectFailure;
+            }
+
             if (BlockConnect)
             {
                 await Task.Delay(
@@ -912,6 +1227,7 @@ public sealed class ClientDeliveryServiceTests
 
         public void Dispose()
         {
+            Interlocked.Exchange(ref _disposed, 1);
             Abort();
         }
 

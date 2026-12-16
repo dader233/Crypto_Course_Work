@@ -28,13 +28,13 @@ public sealed class ClientDeliveryService : IAsyncDisposable
     private readonly RoomCryptoService _crypto;
     private readonly IMessengerApiClient? _api;
     private readonly Func<string, IDeliveryTransport> _transportFactory;
+    private readonly Func<TimeSpan, CancellationToken, Task> _reconnectDelay;
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly object _sync = new();
     private IDeliveryTransport? _transport;
     private IDeliveryTransport? _connectingTransport;
     private CancellationTokenSource? _lifetime;
-    private CancellationTokenSource? _startCancellation;
-    private Task? _receiveTask;
+    private Task? _connectionTask;
     private HashSet<Guid> _readyRooms = [];
     private long _readyVersion;
     private bool _starting;
@@ -64,7 +64,8 @@ public sealed class ClientDeliveryService : IAsyncDisposable
         LocalHistoryStore history,
         RoomCryptoService crypto,
         IMessengerApiClient? api,
-        Func<string, IDeliveryTransport> transportFactory)
+        Func<string, IDeliveryTransport> transportFactory,
+        Func<TimeSpan, CancellationToken, Task>? reconnectDelay = null)
     {
         _token = token;
         _userId = userId;
@@ -72,6 +73,7 @@ public sealed class ClientDeliveryService : IAsyncDisposable
         _crypto = crypto;
         _api = api;
         _transportFactory = transportFactory;
+        _reconnectDelay = reconnectDelay ?? Task.Delay;
     }
 
     public event Action<LocalMessageRecord>? MessageStored;
@@ -85,12 +87,13 @@ public sealed class ClientDeliveryService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(readyRoomIds);
-        IDeliveryTransport transport;
-        CancellationTokenSource startCancellation;
+        CancellationTokenSource lifetime;
+        var firstOutcome = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_starting || _transport is not null)
+            if (_starting || _lifetime is not null)
             {
                 return;
             }
@@ -100,83 +103,29 @@ public sealed class ClientDeliveryService : IAsyncDisposable
                 .Where(roomId => roomId != Guid.Empty)
                 .ToHashSet();
             _readyVersion++;
-            startCancellation =
+            lifetime =
                 CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken);
-            _startCancellation = startCancellation;
-            transport = _transportFactory(_token);
-            _connectingTransport = transport;
+            _lifetime = lifetime;
+            _connectionTask = Task.Run(
+                () => RunConnectionLoopAsync(
+                    lifetime,
+                    firstOutcome));
         }
 
         try
         {
-            using var timeout =
-                CancellationTokenSource.CreateLinkedTokenSource(
-                    startCancellation.Token);
-            timeout.CancelAfter(ConnectTimeout);
-            await transport
-                .ConnectAsync(timeout.Token)
-                .ConfigureAwait(false);
-            startCancellation.Token.ThrowIfCancellationRequested();
-
-            byte[] readyFrame;
-            long readyVersion;
-            lock (_sync)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                startCancellation.Token.ThrowIfCancellationRequested();
-                _connectingTransport = null;
-                _transport = transport;
-                (readyFrame, readyVersion) = CreateReadySnapshotCore();
-            }
-
-            await SendFrameAsync(
-                    transport,
-                    readyFrame,
-                    readyVersion,
-                    startCancellation.Token)
-                .ConfigureAwait(false);
-
-            var lifetime = new CancellationTokenSource();
-            CancellationToken receiveToken = lifetime.Token;
-            lock (_sync)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                startCancellation.Token.ThrowIfCancellationRequested();
-                _lifetime = lifetime;
-                _starting = false;
-                _startCancellation = null;
-                _receiveTask = Task.Run(
-                    () => RunReceiveLoopAsync(transport, receiveToken));
-            }
-
-            startCancellation.Dispose();
+            await firstOutcome.Task.ConfigureAwait(false);
         }
-        catch
+        finally
         {
             lock (_sync)
             {
-                if (ReferenceEquals(_startCancellation, startCancellation))
+                if (ReferenceEquals(_lifetime, lifetime))
                 {
-                    _startCancellation = null;
+                    _starting = false;
                 }
-
-                if (ReferenceEquals(_transport, transport))
-                {
-                    _transport = null;
-                }
-
-                if (ReferenceEquals(_connectingTransport, transport))
-                {
-                    _connectingTransport = null;
-                }
-
-                _starting = false;
             }
-
-            transport.Dispose();
-            startCancellation.Dispose();
-            throw;
         }
     }
 
@@ -343,7 +292,6 @@ public sealed class ClientDeliveryService : IAsyncDisposable
     {
         lock (_sync)
         {
-            _startCancellation?.Cancel();
             _lifetime?.Cancel();
             _transport?.Abort();
             _connectingTransport?.Abort();
@@ -377,31 +325,21 @@ public sealed class ClientDeliveryService : IAsyncDisposable
 
     private async Task StopCoreAsync()
     {
-        CancellationTokenSource? startCancellation;
         CancellationTokenSource? lifetime;
         IDeliveryTransport? transport;
         IDeliveryTransport? connectingTransport;
-        Task? receiveTask;
+        Task? connectionTask;
         lock (_sync)
         {
-            startCancellation = _startCancellation;
             lifetime = _lifetime;
             transport = _transport;
             connectingTransport = _connectingTransport;
-            receiveTask = _receiveTask;
-            _startCancellation = null;
+            connectionTask = _connectionTask;
             _lifetime = null;
             _transport = null;
             _connectingTransport = null;
-            _receiveTask = null;
-        }
-
-        try
-        {
-            startCancellation?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
+            _connectionTask = null;
+            _starting = false;
         }
 
         try
@@ -414,11 +352,11 @@ public sealed class ClientDeliveryService : IAsyncDisposable
 
         transport?.Abort();
         connectingTransport?.Abort();
-        if (receiveTask is not null)
+        if (connectionTask is not null)
         {
             try
             {
-                await receiveTask
+                await connectionTask
                     .WaitAsync(StopTimeout)
                     .ConfigureAwait(false);
             }
@@ -650,64 +588,228 @@ public sealed class ClientDeliveryService : IAsyncDisposable
         return DeliveryFrameCodec.SerializeReady(roomIds);
     }
 
-    private async Task RunReceiveLoopAsync(
-        IDeliveryTransport transport,
-        CancellationToken cancellationToken)
+    private async Task RunConnectionLoopAsync(
+        CancellationTokenSource lifetime,
+        TaskCompletionSource<bool> firstOutcome)
     {
+        CancellationToken cancellationToken = lifetime.Token;
+        int failedAttempts = 0;
         try
         {
-            string? failure = await ReceiveLoopAsync(
-                    transport,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (!cancellationToken.IsCancellationRequested
-                && failure is not null)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                Failed?.Invoke(failure);
-            }
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-            Failed?.Invoke(
-                "Фоновое получение было прервано. Требуется повторное подключение.");
-        }
-        catch (InvalidDataException)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Failed?.Invoke(
-                    "Получен некорректный WebSocket-кадр. Получение остановлено.");
-            }
-        }
-        catch (Exception exception) when (
-            exception is WebSocketException
-                or IOException
-                or ObjectDisposedException)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Failed?.Invoke("WebSocket-соединение потеряно.");
-            }
-        }
-        catch (Exception)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Failed?.Invoke(
-                    "Фоновое получение остановлено из-за внутренней ошибки.");
+                IDeliveryTransport? transport = null;
+                bool shouldReconnect = true;
+                try
+                {
+                    transport = _transportFactory(_token);
+                    lock (_sync)
+                    {
+                        ObjectDisposedException.ThrowIf(_disposed, this);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _connectingTransport = transport;
+                    }
+
+                    using var timeout =
+                        CancellationTokenSource.CreateLinkedTokenSource(
+                            cancellationToken);
+                    timeout.CancelAfter(ConnectTimeout);
+                    await transport
+                        .ConnectAsync(timeout.Token)
+                        .ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    byte[] readyFrame;
+                    long readyVersion;
+                    lock (_sync)
+                    {
+                        ObjectDisposedException.ThrowIf(_disposed, this);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _connectingTransport = null;
+                        _transport = transport;
+                        (readyFrame, readyVersion) =
+                            CreateReadySnapshotCore();
+                    }
+
+                    await SendFrameAsync(
+                            transport,
+                            readyFrame,
+                            readyVersion,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+
+                    firstOutcome.TrySetResult(true);
+                    NotifyStatus(
+                        "Фоновое получение сообщений активно.");
+                    string? failure = await ReceiveLoopAsync(
+                            transport,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (!cancellationToken.IsCancellationRequested
+                        && failure is not null)
+                    {
+                        NotifyStatus(failure);
+                    }
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        NotifyStatus(
+                            "Фоновое получение было прервано. Переподключение…");
+                    }
+                }
+                catch (InvalidDataException)
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        NotifyStatus(
+                            "Получен некорректный WebSocket-кадр. Переподключение…");
+                    }
+                }
+                catch (Exception exception) when (
+                    IsUnauthorizedFailure(exception))
+                {
+                    shouldReconnect = false;
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        NotifyStatus(
+                            "Сессия истекла. Войдите снова для фонового получения.");
+                    }
+                }
+                catch (Exception exception) when (
+                    exception is WebSocketException
+                        or IOException
+                        or ObjectDisposedException
+                        or System.Net.Http.HttpRequestException)
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        NotifyStatus(
+                            "WebSocket-соединение потеряно. Переподключение…");
+                    }
+                }
+                catch (Exception)
+                {
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        NotifyStatus(
+                            "Фоновое получение прервано внутренней ошибкой. Переподключение…");
+                    }
+                }
+                finally
+                {
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(_connectingTransport, transport))
+                        {
+                            _connectingTransport = null;
+                        }
+
+                        if (ReferenceEquals(_transport, transport))
+                        {
+                            _transport = null;
+                        }
+                    }
+
+                    if (transport is not null)
+                    {
+                        transport.Abort();
+                        transport.Dispose();
+                    }
+                }
+
+                if (!shouldReconnect
+                    || cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                failedAttempts = Math.Min(failedAttempts + 1, 30);
+                TimeSpan retryDelay =
+                    ClientReconnectPolicy.CalculateDelay(failedAttempts);
+                firstOutcome.TrySetResult(false);
+                NotifyStatus(
+                    $"Фоновое получение восстанавливается. Повтор через {Math.Ceiling(retryDelay.TotalSeconds)} с.");
+                try
+                {
+                    await _reconnectDelay(retryDelay, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
             }
         }
         finally
         {
-            if (!cancellationToken.IsCancellationRequested)
+            if (!firstOutcome.Task.IsCompleted)
             {
-                transport.Abort();
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    firstOutcome.TrySetCanceled(cancellationToken);
+                }
+                else
+                {
+                    firstOutcome.TrySetResult(false);
+                }
+            }
+
+            lock (_sync)
+            {
+                if (ReferenceEquals(_lifetime, lifetime))
+                {
+                    _starting = false;
+                }
             }
         }
+    }
+
+    private void NotifyStatus(string status)
+    {
+        Action<string>? handlers = Failed;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Action<string> handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                handler(status);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"Не удалось доставить статус фоновой доставки: {exception.GetType().Name}");
+            }
+        }
+    }
+
+    private static bool IsUnauthorizedFailure(Exception exception)
+    {
+        for (Exception? current = exception;
+             current is not null;
+             current = current.InnerException)
+        {
+            if (current is System.Net.Http.HttpRequestException
+                {
+                    StatusCode: System.Net.HttpStatusCode.Unauthorized
+                })
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

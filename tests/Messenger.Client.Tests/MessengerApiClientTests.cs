@@ -320,6 +320,119 @@ public sealed class MessengerApiClientTests
     }
 
     [Fact]
+    public async Task PublishEncryptedChunkAsync_NetworkFailure_RetriesSameMessage()
+    {
+        Guid roomId = Guid.NewGuid();
+        Guid messageId = Guid.NewGuid();
+        int calls = 0;
+        var delays = new List<TimeSpan>();
+        var handler = new Handler((_, _) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new TaskCanceledException("Потерян ответ сервера.");
+            }
+
+            return JsonResponse(
+                HttpStatusCode.Accepted,
+                new PublishEncryptedChunkResponse(messageId, "queued"));
+        });
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(
+            httpClient,
+            serverAddress: null,
+            (delay, _) =>
+            {
+                delays.Add(delay);
+                return Task.CompletedTask;
+            });
+        var request = new PublishEncryptedChunkRequest(
+            messageId,
+            EncryptedPayloadKind.Text,
+            null,
+            0,
+            1,
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            null,
+            Enumerable.Repeat((byte)0x55, 16).ToArray());
+
+        PublishEncryptedChunkResponse response =
+            await client.PublishEncryptedChunkAsync(
+                "token",
+                roomId,
+                request);
+
+        Assert.Equal(messageId, response.MessageId);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+        Assert.Equal(
+            [TimeSpan.FromMilliseconds(200)],
+            delays);
+    }
+
+    [Fact]
+    public async Task PublishEncryptedChunkAsync_Unavailable_RetriesOnceThenFails()
+    {
+        var handler = new Handler((_, _) => JsonResponse(
+            HttpStatusCode.ServiceUnavailable,
+            new Messenger.Contracts.Auth.ApiErrorResponse(
+                "Брокер сообщений недоступен.")));
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(
+            httpClient,
+            serverAddress: null,
+            (_, _) => Task.CompletedTask);
+
+        ApiException exception = await Assert.ThrowsAsync<ApiException>(
+            () => client.PublishEncryptedChunkAsync(
+                "token",
+                Guid.NewGuid(),
+                new PublishEncryptedChunkRequest(
+                    Guid.NewGuid(),
+                    EncryptedPayloadKind.Text,
+                    null,
+                    0,
+                    1,
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    null,
+                    Enumerable.Repeat((byte)0x55, 16).ToArray())));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task PublishEncryptedChunkAsync_RejectedRequest_IsNotRetried()
+    {
+        var handler = new Handler((_, _) => JsonResponse(
+            HttpStatusCode.BadRequest,
+            new Messenger.Contracts.Auth.ApiErrorResponse(
+                "Некорректный фрагмент.")));
+        using var httpClient = new HttpClient(handler);
+        var client = new MessengerApiClient(
+            httpClient,
+            serverAddress: null,
+            (_, _) => Task.CompletedTask);
+
+        await Assert.ThrowsAsync<ApiException>(
+            () => client.PublishEncryptedChunkAsync(
+                "token",
+                Guid.NewGuid(),
+                new PublishEncryptedChunkRequest(
+                    Guid.NewGuid(),
+                    EncryptedPayloadKind.Text,
+                    null,
+                    0,
+                    1,
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    null,
+                    Enumerable.Repeat((byte)0x55, 16).ToArray())));
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
     public async Task ServerError_IsReturnedAsSafeApiException()
     {
         var handler = new Handler((_, _) => JsonResponse(

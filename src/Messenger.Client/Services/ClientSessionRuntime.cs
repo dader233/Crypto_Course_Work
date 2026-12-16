@@ -84,7 +84,6 @@ public sealed class ClientSessionRuntime(
                         readyRoomIds,
                         startCancellation.Token)
                     .ConfigureAwait(false);
-                StatusChanged?.Invoke("Фоновое получение сообщений активно.");
             }
             catch (Exception exception) when (
                 exception is System.Net.WebSockets.WebSocketException

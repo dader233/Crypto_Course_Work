@@ -46,6 +46,7 @@ public sealed class RoomsViewModel : ObservableObject
     private int _fileTransferGeneration;
     private int _activeFileTransferGeneration;
     private int _historyLoadGeneration;
+    private PendingTextMessage? _pendingTextMessage;
 
     public RoomsViewModel(
         IMessengerApiClient api,
@@ -368,6 +369,7 @@ public sealed class RoomsViewModel : ObservableObject
     {
         Interlocked.Increment(ref _fileTransferGeneration);
         Interlocked.Increment(ref _historyLoadGeneration);
+        _pendingTextMessage = null;
         CancellationTokenSource? activeTransfer = _fileCancellation;
         _fileCancellation = null;
         activeTransfer?.Cancel();
@@ -585,29 +587,44 @@ public sealed class RoomsViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            EncryptedPayload encrypted = _crypto.EncryptText(
-                room.RoomId,
-                room.Algorithm,
-                room.Mode,
-                room.Padding,
-                text,
-                room.Rounds);
-            Guid messageId = Guid.NewGuid();
-            var request = new PublishEncryptedChunkRequest(
-                messageId,
-                EncryptedPayloadKind.Text,
-                TransferId: null,
-                FragmentIndex: 0,
-                FragmentCount: 1,
-                encrypted.InitializationVector,
-                encrypted.Delta,
-                encrypted.Ciphertext);
+            PublishEncryptedChunkRequest request;
+            if (_pendingTextMessage is { } pending
+                && pending.RoomId == room.RoomId
+                && pending.Text == text)
+            {
+                request = pending.Request;
+            }
+            else
+            {
+                EncryptedPayload encrypted = _crypto.EncryptText(
+                    room.RoomId,
+                    room.Algorithm,
+                    room.Mode,
+                    room.Padding,
+                    text,
+                    room.Rounds);
+                request = new PublishEncryptedChunkRequest(
+                    Guid.NewGuid(),
+                    EncryptedPayloadKind.Text,
+                    TransferId: null,
+                    FragmentIndex: 0,
+                    FragmentCount: 1,
+                    encrypted.InitializationVector,
+                    encrypted.Delta,
+                    encrypted.Ciphertext);
+                _pendingTextMessage = new PendingTextMessage(
+                    room.RoomId,
+                    text,
+                    request);
+            }
+
             await _api.PublishEncryptedChunkAsync(token, room.RoomId, request);
             if (_sessionStore.Current?.Token != token)
             {
                 return;
             }
 
+            _pendingTextMessage = null;
             MessageText = string.Empty;
             ErrorMessage = string.Empty;
             string status = "Сообщение зашифровано и отправлено.";
@@ -617,7 +634,7 @@ public sealed class RoomsViewModel : ObservableObject
                 try
                 {
                     await _runtime.StoreOutgoingTextAsync(
-                        messageId,
+                        request.MessageId,
                         room.RoomId,
                         session.User.UserId,
                         text);
@@ -1146,6 +1163,11 @@ public sealed class RoomsViewModel : ObservableObject
         ErrorMessage = "Произошла непредвиденная ошибка. Повторите действие.";
         IsBusy = false;
     }
+
+    private sealed record PendingTextMessage(
+        Guid RoomId,
+        string Text,
+        PublishEncryptedChunkRequest Request);
 
     private void ClearMessages()
     {

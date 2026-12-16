@@ -8,10 +8,20 @@ namespace Messenger.Client.Services;
 public sealed class MessengerApiClient : IMessengerApiClient
 {
     private readonly ApiTransport _transport;
+    private readonly Func<TimeSpan, CancellationToken, Task> _retryDelay;
 
     public MessengerApiClient(HttpClient httpClient, Uri? serverAddress = null)
+        : this(httpClient, serverAddress, Task.Delay)
+    {
+    }
+
+    internal MessengerApiClient(
+        HttpClient httpClient,
+        Uri? serverAddress,
+        Func<TimeSpan, CancellationToken, Task> retryDelay)
     {
         _transport = new ApiTransport(httpClient, serverAddress);
+        _retryDelay = retryDelay;
     }
 
     public Task<IReadOnlyList<ContactResponse>> GetContactsAsync(
@@ -169,17 +179,39 @@ public sealed class MessengerApiClient : IMessengerApiClient
             cancellationToken);
     }
 
-    public Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
+    public async Task<PublishEncryptedChunkResponse> PublishEncryptedChunkAsync(
         string token,
         Guid roomId,
         PublishEncryptedChunkRequest request,
         CancellationToken cancellationToken = default)
     {
-        return _transport.PostAsync<PublishEncryptedChunkResponse>(
-            $"api/rooms/{roomId:D}/chunks",
-            token,
-            request,
-            cancellationToken);
+        for (int attempt = 1;
+             attempt <= PublishRetryPolicy.MaximumAttempts;
+             attempt++)
+        {
+            try
+            {
+                return await _transport
+                    .PostAsync<PublishEncryptedChunkResponse>(
+                        $"api/rooms/{roomId:D}/chunks",
+                        token,
+                        request,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ApiException exception) when (
+                attempt < PublishRetryPolicy.MaximumAttempts
+                && PublishRetryPolicy.IsTransient(exception))
+            {
+                await _retryDelay(
+                        PublishRetryPolicy.GetDelay(attempt),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        throw new InvalidOperationException(
+            "Политика повтора публикации завершилась без результата.");
     }
 
     private async Task<IReadOnlyList<T>> GetListAsync<T>(
