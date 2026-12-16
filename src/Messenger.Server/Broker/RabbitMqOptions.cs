@@ -19,4 +19,10 @@ public sealed class RabbitMqOptions
     public int QueueTtlMilliseconds { get; init; } = 86_400_000;
 
     public int MaximumQueueLength { get; init; } = 1000;
+
+    public int OperationAttempts { get; init; } = 2;
+
+    public int RetryBaseDelayMilliseconds { get; init; } = 200;
+
+    public int RetryMaximumDelayMilliseconds { get; init; } = 5000;
 }

@@ -51,44 +51,54 @@ public sealed class RabbitMqPublisher(
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            IChannel channel = await GetChannelAsync(cancellationToken);
-            string queueName = QueueName(roomId, recipientId);
-            await RabbitMqTopology.DeclareAsync(
-                channel,
-                _options,
-                queueName,
-                cancellationToken);
-
-            var properties = new BasicProperties
+            try
             {
-                ContentType = "application/json",
-                DeliveryMode = DeliveryModes.Persistent,
-                MessageId = envelope.MessageId.ToString(),
-                Type = envelope.Kind.ToString(),
-                Timestamp = new AmqpTimestamp(
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            };
-            await channel.BasicPublishAsync(
-                exchange: _options.ExchangeName,
-                routingKey: queueName,
-                mandatory: true,
-                basicProperties: properties,
-                body: body,
-                cancellationToken: cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception) when (IsBrokerFailure(exception))
-        {
-            logger.LogWarning(
-                "RabbitMQ недоступен при публикации сообщения {MessageId}.",
-                envelope.MessageId);
-            await ResetConnectionAsync();
-            throw new RabbitMqUnavailableException(
-                "Брокер сообщений недоступен.",
-                exception);
+                await RabbitMqRecovery.ExecuteFiniteAsync(
+                    Math.Clamp(_options.OperationAttempts, 1, 5),
+                    async token =>
+                    {
+                        IChannel channel = await GetChannelAsync(token);
+                        string queueName = QueueName(roomId, recipientId);
+                        await RabbitMqTopology.DeclareAsync(
+                            channel,
+                            _options,
+                            queueName,
+                            token);
+                        await channel.BasicPublishAsync(
+                            exchange: _options.ExchangeName,
+                            routingKey: queueName,
+                            mandatory: true,
+                            basicProperties: CreateMessageProperties(
+                                envelope),
+                            body: body,
+                            cancellationToken: token);
+                    },
+                    IsBrokerFailure,
+                    async (attempt, exception, retryDelay) =>
+                    {
+                        LogRetryFailure(
+                            exception,
+                            envelope.MessageId,
+                            attempt,
+                            retryDelay);
+                        await ResetConnectionAsync();
+                    },
+                    attempt => RabbitMqRecovery.CalculateDelay(
+                        attempt,
+                        _options),
+                    cancellationToken);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (IsBrokerFailure(exception))
+            {
+                throw new RabbitMqUnavailableException(
+                    "Брокер сообщений недоступен.",
+                    exception);
+            }
         }
         finally
         {
@@ -106,44 +116,64 @@ public sealed class RabbitMqPublisher(
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            string[] queueNames =
-            [
-                QueueName(roomId, creatorId),
-                QueueName(roomId, partnerId)
-            ];
-
-            foreach (string queueName in queueNames)
+            try
             {
-                IChannel channel = await GetChannelAsync(cancellationToken);
-                try
-                {
-                    await channel.QueueDeleteAsync(
-                        queue: queueName,
-                        ifUnused: false,
-                        ifEmpty: false,
-                        noWait: false,
-                        cancellationToken: cancellationToken);
-                }
-                catch (OperationInterruptedException exception)
-                    when (exception.ShutdownReason?.ReplyCode == 404)
-                {
-                    await ResetConnectionAsync();
-                }
+                await RabbitMqRecovery.ExecuteFiniteAsync(
+                    Math.Clamp(_options.OperationAttempts, 1, 5),
+                    async token =>
+                    {
+                        string[] queueNames =
+                        [
+                            QueueName(roomId, creatorId),
+                            QueueName(roomId, partnerId)
+                        ];
+
+                        foreach (string queueName in queueNames)
+                        {
+                            IChannel channel =
+                                await GetChannelAsync(token);
+                            try
+                            {
+                                await channel.QueueDeleteAsync(
+                                    queue: queueName,
+                                    ifUnused: false,
+                                    ifEmpty: false,
+                                    noWait: false,
+                                    cancellationToken: token);
+                            }
+                            catch (OperationInterruptedException exception)
+                                when (exception.ShutdownReason?.ReplyCode == 404)
+                            {
+                                await ResetConnectionAsync();
+                            }
+                        }
+                    },
+                    IsBrokerFailure,
+                    async (attempt, exception, retryDelay) =>
+                    {
+                        LogRetryFailure(
+                            exception,
+                            roomId,
+                            attempt,
+                            retryDelay);
+                        await ResetConnectionAsync();
+                    },
+                    attempt => RabbitMqRecovery.CalculateDelay(
+                        attempt,
+                        _options),
+                    cancellationToken);
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception) when (IsBrokerFailure(exception))
-        {
-            logger.LogWarning(
-                "Не удалось удалить очереди комнаты {RoomId}.",
-                roomId);
-            await ResetConnectionAsync();
-            throw new RabbitMqUnavailableException(
-                "Брокер сообщений недоступен.",
-                exception);
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (IsBrokerFailure(exception))
+            {
+                throw new RabbitMqUnavailableException(
+                    "Брокер сообщений недоступен.",
+                    exception);
+            }
         }
         finally
         {
@@ -233,10 +263,49 @@ public sealed class RabbitMqPublisher(
         }
     }
 
+    private void LogRetryFailure(
+        Exception exception,
+        Guid subjectId,
+        int attempt,
+        TimeSpan retryDelay)
+    {
+        if (retryDelay > TimeSpan.Zero)
+        {
+            logger.LogWarning(
+                exception,
+                "Операция RabbitMQ для {SubjectId} завершилась ошибкой. Попытка {Attempt}; повтор через {RetryDelay}.",
+                subjectId,
+                attempt,
+                retryDelay);
+        }
+        else
+        {
+            logger.LogWarning(
+                exception,
+                "Операция RabbitMQ для {SubjectId} завершилась ошибкой. Попытка {Attempt}; повторы исчерпаны.",
+                subjectId,
+                attempt);
+        }
+    }
+
     internal static IDictionary<string, object?> CreateQueueArguments(
         RabbitMqOptions options)
     {
         return RabbitMqTopology.CreateQueueArguments(options);
+    }
+
+    internal static BasicProperties CreateMessageProperties(
+        EncryptedEnvelope envelope)
+    {
+        return new BasicProperties
+        {
+            ContentType = "application/json",
+            DeliveryMode = DeliveryModes.Persistent,
+            MessageId = envelope.MessageId.ToString(),
+            Type = envelope.Kind.ToString(),
+            Timestamp = new AmqpTimestamp(
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+        };
     }
 
     internal static bool IsBrokerFailure(Exception exception)
@@ -248,6 +317,7 @@ public sealed class RabbitMqPublisher(
             or AuthenticationFailureException
             or ConnectFailureException
             or IOException
+            or ObjectDisposedException
             or TimeoutException
             or OperationCanceledException;
     }

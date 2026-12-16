@@ -67,10 +67,13 @@ public sealed class RabbitMqDeliveryConsumer(
             UserSubscription? created = null;
             created = new UserSubscription(
                 userId,
-                _factory,
+                cancellationToken => _factory.CreateConnectionAsync(
+                    clientProvidedName: "messenger-delivery-consumer",
+                    cancellationToken: cancellationToken),
                 _options,
                 connectionHub,
                 scopeFactory,
+                verifyRoom: null,
                 logger,
                 subscription => OnSubscriptionStopped(userId, subscription));
             _subscriptions[userId] = created;
@@ -285,47 +288,61 @@ public sealed class RabbitMqDeliveryConsumer(
         }
     }
 
-    private sealed class UserSubscription
+    internal sealed class UserSubscription
     {
         private readonly Guid _userId;
-        private readonly ConnectionFactory _factory;
+        private readonly Func<CancellationToken, Task<IConnection>>
+            _createConnection;
         private readonly RabbitMqOptions _options;
-        private readonly WebSocketConnectionHub _connectionHub;
-        private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IServiceScopeFactory? _scopeFactory;
+        private readonly Func<Guid, CancellationToken, Task<bool>>?
+            _verifyRoom;
         private readonly ILogger _logger;
         private readonly Action<UserSubscription> _onStopped;
+        private readonly RabbitMqDeliveryProcessor _processor;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Channel<RoomSetCommand> _roomCommands =
-            Channel.CreateUnbounded<RoomSetCommand>(new UnboundedChannelOptions
+        private readonly Channel<bool> _wakeup =
+            Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
             {
                 SingleReader = true,
-                SingleWriter = false
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropWrite
             });
         private readonly object _desiredRoomsSync = new();
+        private readonly object _signalSync = new();
         private readonly SemaphoreSlim _channelGate = new(1, 1);
         private readonly HashSet<Guid> _rooms = [];
         private readonly Dictionary<Guid, string> _consumerTags = [];
         private HashSet<Guid> _desiredRooms = [];
         private IConnection? _connection;
         private IChannel? _channel;
+        private CancellationTokenSource? _channelLifetime;
         private Task? _runTask;
+        private Exception? _pendingBrokerFailure;
+        private bool _roomsChanged;
+        private int _stopped;
 
         public UserSubscription(
             Guid userId,
-            ConnectionFactory factory,
+            Func<CancellationToken, Task<IConnection>> createConnection,
             RabbitMqOptions options,
             WebSocketConnectionHub connectionHub,
-            IServiceScopeFactory scopeFactory,
+            IServiceScopeFactory? scopeFactory,
+            Func<Guid, CancellationToken, Task<bool>>? verifyRoom,
             ILogger logger,
             Action<UserSubscription> onStopped)
         {
             _userId = userId;
-            _factory = factory;
+            _createConnection = createConnection;
             _options = options;
-            _connectionHub = connectionHub;
             _scopeFactory = scopeFactory;
+            _verifyRoom = verifyRoom;
             _logger = logger;
             _onStopped = onStopped;
+            _processor = new RabbitMqDeliveryProcessor(
+                userId,
+                connectionHub,
+                logger);
         }
 
         public bool IsCompleted => _runTask?.IsCompleted ?? false;
@@ -340,53 +357,50 @@ public sealed class RabbitMqDeliveryConsumer(
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(roomIds);
+            cancellationToken.ThrowIfCancellationRequested();
             var desired = roomIds.ToHashSet();
             lock (_desiredRoomsSync)
             {
                 _desiredRooms = desired;
             }
 
-            var completion = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_roomCommands.Writer.TryWrite(new RoomSetCommand(
-                    desired,
-                    completion)))
+            if (!SignalRoomsChanged())
             {
                 return Task.FromException(
                     new InvalidOperationException(
                         "Команды подписки RabbitMQ уже закрыты."));
             }
 
-            return completion.Task.WaitAsync(cancellationToken);
+            return Task.CompletedTask;
         }
 
         public void EnsureRoom(Guid roomId)
         {
-            HashSet<Guid> desired;
             lock (_desiredRoomsSync)
             {
                 if (!_desiredRooms.Contains(roomId))
                 {
                     return;
                 }
-
-                desired = _desiredRooms.ToHashSet();
             }
 
-            _roomCommands.Writer.TryWrite(new RoomSetCommand(
-                desired,
-                Completion: null));
+            SignalRoomsChanged();
         }
 
         public void RequestStop()
         {
-            _roomCommands.Writer.TryComplete();
+            Interlocked.Exchange(ref _stopped, 1);
             try
             {
                 _cts.Cancel();
             }
             catch (ObjectDisposedException)
             {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _stopped, 1);
+                _wakeup.Writer.TryComplete();
             }
         }
 
@@ -419,38 +433,30 @@ public sealed class RabbitMqDeliveryConsumer(
             CancellationToken cancellationToken = _cts.Token;
             try
             {
-                await OpenAsync(cancellationToken);
-
-                while (true)
-                {
-                    RoomSetCommand command =
-                        await _roomCommands.Reader.ReadAsync(cancellationToken);
-                    try
+                await RabbitMqRecovery.RunRecoveryLoopAsync(
+                    EstablishConsumerAsync,
+                    ProcessRoomCommandsAsync,
+                    RabbitMqPublisher.IsBrokerFailure,
+                    async (attempt, exception, retryDelay) =>
                     {
-                        await ReconcileRoomsAsync(
-                            command.Rooms,
-                            cancellationToken);
-                        command.Completion?.TrySetResult();
-                    }
-                    catch (Exception exception)
-                    {
-                        command.Completion?.TrySetException(exception);
-                        throw;
-                    }
-                }
+                        _logger.LogWarning(
+                            exception,
+                            "Consumer RabbitMQ пользователя {UserId} прерван. Попытка {Attempt}; повтор через {RetryDelay}.",
+                            _userId,
+                            attempt,
+                            retryDelay);
+                        await CloseAsync();
+                    },
+                    attempt => RabbitMqRecovery.CalculateDelay(
+                        attempt,
+                        _options),
+                    cancellationToken);
             }
             catch (ChannelClosedException) when (cancellationToken.IsCancellationRequested)
             {
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-            }
-            catch (Exception exception) when (RabbitMqPublisher.IsBrokerFailure(exception))
-            {
-                _logger.LogWarning(
-                    exception,
-                    "Consumer RabbitMQ пользователя {UserId} остановлен из-за отказа брокера.",
-                    _userId);
             }
             catch (Exception exception)
             {
@@ -461,26 +467,102 @@ public sealed class RabbitMqDeliveryConsumer(
             }
             finally
             {
-                _roomCommands.Writer.TryComplete();
-                while (_roomCommands.Reader.TryRead(out RoomSetCommand? command))
-                {
-                    command.Completion?.TrySetCanceled(
-                        cancellationToken.IsCancellationRequested
-                            ? cancellationToken
-                            : CancellationToken.None);
-                }
-
+                _wakeup.Writer.TryComplete();
                 await CloseAsync();
                 _onStopped(this);
                 _cts.Dispose();
             }
         }
 
+        private async Task EstablishConsumerAsync(
+            CancellationToken cancellationToken)
+        {
+            await OpenAsync(cancellationToken);
+            lock (_signalSync)
+            {
+                _pendingBrokerFailure = null;
+                _roomsChanged = false;
+            }
+
+            while (_wakeup.Reader.TryRead(out _))
+            {
+            }
+
+            await ReconcileRoomsAsync(
+                GetDesiredRoomsSnapshot(),
+                cancellationToken);
+        }
+
+        private async Task ProcessRoomCommandsAsync(
+            CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                await _wakeup.Reader.ReadAsync(cancellationToken);
+                Exception? failure;
+                bool roomsChanged;
+                lock (_signalSync)
+                {
+                    failure = _pendingBrokerFailure;
+                    _pendingBrokerFailure = null;
+                    roomsChanged = _roomsChanged;
+                    _roomsChanged = false;
+                }
+
+                if (failure is not null)
+                {
+                    throw failure;
+                }
+
+                if (roomsChanged)
+                {
+                    await ReconcileRoomsAsync(
+                        GetDesiredRoomsSnapshot(),
+                        cancellationToken);
+                }
+            }
+        }
+
+        private HashSet<Guid> GetDesiredRoomsSnapshot()
+        {
+            lock (_desiredRoomsSync)
+            {
+                return _desiredRooms.ToHashSet();
+            }
+        }
+
+        private void SignalBrokerFailure(Exception exception)
+        {
+            bool signal = false;
+            lock (_signalSync)
+            {
+                if (_pendingBrokerFailure is null)
+                {
+                    _pendingBrokerFailure = exception;
+                    signal = true;
+                }
+            }
+
+            if (signal)
+            {
+                _wakeup.Writer.TryWrite(true);
+            }
+        }
+
+        private bool SignalRoomsChanged()
+        {
+            lock (_signalSync)
+            {
+                _roomsChanged = true;
+            }
+
+            _wakeup.Writer.TryWrite(true);
+            return Volatile.Read(ref _stopped) == 0;
+        }
+
         private async Task OpenAsync(CancellationToken cancellationToken)
         {
-            _connection = await _factory.CreateConnectionAsync(
-                clientProvidedName: "messenger-delivery-consumer",
-                cancellationToken: cancellationToken);
+            _connection = await _createConnection(cancellationToken);
             _channel = await _connection.CreateChannelAsync(
                 new CreateChannelOptions(
                     publisherConfirmationsEnabled: false,
@@ -493,6 +575,23 @@ public sealed class RabbitMqDeliveryConsumer(
                 prefetchCount: 1,
                 global: false,
                 cancellationToken: cancellationToken);
+            _connection.ConnectionRecoveryErrorAsync +=
+                OnConnectionRecoveryErrorAsync;
+            _channelLifetime =
+                CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        }
+
+        private Task OnConnectionRecoveryErrorAsync(
+            object sender,
+            ConnectionRecoveryErrorEventArgs args)
+        {
+            if (!_cts.IsCancellationRequested)
+            {
+                SignalBrokerFailure(new IOException(
+                    "Автоматическое восстановление соединения RabbitMQ завершилось ошибкой."));
+            }
+
+            return Task.CompletedTask;
         }
 
         private async Task ReconcileRoomsAsync(
@@ -555,52 +654,47 @@ public sealed class RabbitMqDeliveryConsumer(
                 return;
             }
 
-            await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
-            MessengerDbContext database =
-                scope.ServiceProvider.GetRequiredService<MessengerDbContext>();
-            await using var transaction =
-                await database.Database.BeginTransactionAsync(cancellationToken);
-            Room? room = await RoomRowLock.FindAsync(
-                database,
-                roomId,
-                cancellationToken);
-            if (room is null
-                || room.Status != RoomStatus.Active
-                || !room.IsParticipant(_userId))
-            {
-                _rooms.Remove(roomId);
-                return;
-            }
-
             try
             {
-                await _channelGate.WaitAsync(cancellationToken);
-                try
+                if (_verifyRoom is not null)
                 {
-                    IChannel channel = _channel
-                        ?? throw new InvalidOperationException(
-                            "Канал RabbitMQ ещё не открыт.");
-                    string queueName = RabbitMqTopology.QueueName(roomId, _userId);
-                    await RabbitMqTopology.DeclareAsync(
-                        channel,
-                        _options,
-                        queueName,
+                    if (!await _verifyRoom(roomId, cancellationToken))
+                    {
+                        _rooms.Remove(roomId);
+                        return;
+                    }
+
+                    await SubscribeOnCurrentChannelAsync(
+                        roomId,
                         cancellationToken);
-                    var consumer = new AsyncEventingBasicConsumer(channel);
-                    consumer.ReceivedAsync += (_, args) =>
-                        HandleDeliveryAsync(args, cancellationToken);
-                    string consumerTag = await channel.BasicConsumeAsync(
-                        queue: queueName,
-                        autoAck: false,
-                        consumer: consumer,
-                        cancellationToken: cancellationToken);
-                    _consumerTags[roomId] = consumerTag;
-                }
-                finally
-                {
-                    _channelGate.Release();
+                    return;
                 }
 
+                IServiceScopeFactory scopeFactory = _scopeFactory
+                    ?? throw new InvalidOperationException(
+                        "Не задан источник проверки комнаты RabbitMQ.");
+                await using AsyncServiceScope scope =
+                    scopeFactory.CreateAsyncScope();
+                MessengerDbContext database =
+                    scope.ServiceProvider.GetRequiredService<MessengerDbContext>();
+                await using var transaction =
+                    await database.Database.BeginTransactionAsync(
+                        cancellationToken);
+                Room? room = await RoomRowLock.FindAsync(
+                    database,
+                    roomId,
+                    cancellationToken);
+                if (room is null
+                    || room.Status != RoomStatus.Active
+                    || !room.IsParticipant(_userId))
+                {
+                    _rooms.Remove(roomId);
+                    return;
+                }
+
+                await SubscribeOnCurrentChannelAsync(
+                    roomId,
+                    cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }
             catch
@@ -611,135 +705,80 @@ public sealed class RabbitMqDeliveryConsumer(
             }
         }
 
-        private async Task HandleDeliveryAsync(
-            BasicDeliverEventArgs args,
+        private async Task SubscribeOnCurrentChannelAsync(
+            Guid roomId,
             CancellationToken cancellationToken)
         {
-            if (!DeliveryFrameCodec.TryReadEnvelope(
-                    args.Body.Span,
-                    out EncryptedEnvelope? envelope,
-                    out _)
-                || envelope is null
-                || envelope.RecipientId != _userId)
-            {
-                _logger.LogWarning(
-                    "Consumer RabbitMQ отклонил повреждённый или чужой конверт пользователя {UserId}.",
-                    _userId);
-                await RejectAsync(args.DeliveryTag, cancellationToken);
-                return;
-            }
-
-            DeliveryResult result;
+            await _channelGate.WaitAsync(cancellationToken);
             try
             {
-                result = await _connectionHub.DeliverAndWaitForAckAsync(
-                    _userId,
-                    envelope,
+                IChannel channel = _channel
+                    ?? throw new InvalidOperationException(
+                        "Канал RabbitMQ ещё не открыт.");
+                string queueName =
+                    RabbitMqTopology.QueueName(roomId, _userId);
+                await RabbitMqTopology.DeclareAsync(
+                    channel,
+                    _options,
+                    queueName,
                     cancellationToken);
-            }
-            catch (RoomClosedDeliveryException)
-            {
-                return;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogError(
-                    exception,
-                    "Не удалось передать сообщение пользователю {UserId} через WebSocket.",
-                    _userId);
-                return;
-            }
-
-            if (result.Accepted)
-            {
-                await AcknowledgeAsync(args.DeliveryTag, cancellationToken);
-            }
-            else
-            {
-                await RejectAsync(args.DeliveryTag, cancellationToken);
-            }
-        }
-
-        private async Task RejectAsync(
-            ulong deliveryTag,
-            CancellationToken cancellationToken)
-        {
-            try
-            {
-                await _channelGate.WaitAsync(cancellationToken);
-                try
+                CancellationToken generationToken =
+                    _channelLifetime?.Token
+                    ?? throw new InvalidOperationException(
+                        "Время жизни канала RabbitMQ не создано.");
+                var deliveryChannel = new RabbitMqDeliveryChannel(
+                    channel,
+                    _channelGate);
+                var consumer = new AsyncEventingBasicConsumer(channel);
+                consumer.ReceivedAsync += async (_, args) =>
                 {
-                    if (_channel is null)
+                    try
                     {
-                        return;
+                        await _processor.HandleAsync(
+                            args,
+                            deliveryChannel,
+                            generationToken);
                     }
-
-                    await _channel.BasicRejectAsync(
-                        deliveryTag,
-                        requeue: false,
-                        cancellationToken: cancellationToken);
-                }
-                finally
-                {
-                    _channelGate.Release();
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-            }
-            catch (Exception exception) when (RabbitMqPublisher.IsBrokerFailure(exception))
-            {
-                _logger.LogWarning(
-                    exception,
-                    "Не удалось отклонить повреждённое сообщение RabbitMQ пользователя {UserId}.",
-                    _userId);
-                _cts.Cancel();
-            }
-        }
-
-        private async Task AcknowledgeAsync(
-            ulong deliveryTag,
-            CancellationToken cancellationToken)
-        {
-            try
-            {
-                await _channelGate.WaitAsync(cancellationToken);
-                try
-                {
-                    if (_channel is null)
+                    catch (OperationCanceledException)
+                        when (generationToken.IsCancellationRequested)
                     {
-                        return;
                     }
-
-                    await _channel.BasicAckAsync(
-                        deliveryTag,
-                        multiple: false,
-                        cancellationToken: cancellationToken);
-                }
-                finally
-                {
-                    _channelGate.Release();
-                }
+                    catch (Exception exception) when (
+                        RabbitMqPublisher.IsBrokerFailure(exception))
+                    {
+                        _logger.LogWarning(
+                            exception,
+                            "Не удалось подтвердить обработку сообщения RabbitMQ пользователя {UserId}.",
+                            _userId);
+                        SignalBrokerFailure(exception);
+                    }
+                    catch (Exception exception)
+                    {
+                        _logger.LogError(
+                            exception,
+                            "Обработчик RabbitMQ пользователя {UserId} завершился с ошибкой.",
+                            _userId);
+                        SignalBrokerFailure(exception);
+                    }
+                };
+                string consumerTag = await channel.BasicConsumeAsync(
+                    queue: queueName,
+                    autoAck: false,
+                    consumer: consumer,
+                    cancellationToken: cancellationToken);
+                _consumerTags[roomId] = consumerTag;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            finally
             {
-            }
-            catch (Exception exception) when (RabbitMqPublisher.IsBrokerFailure(exception))
-            {
-                _logger.LogWarning(
-                    exception,
-                    "Не удалось подтвердить доставку RabbitMQ пользователя {UserId}.",
-                    _userId);
-                _cts.Cancel();
+                _channelGate.Release();
             }
         }
 
         private async Task CloseAsync()
         {
+            CancellationTokenSource? channelLifetime =
+                Interlocked.Exchange(ref _channelLifetime, null);
+            channelLifetime?.Cancel();
             await _channelGate.WaitAsync();
             try
             {
@@ -765,6 +804,8 @@ public sealed class RabbitMqDeliveryConsumer(
 
                 if (_connection is not null)
                 {
+                    _connection.ConnectionRecoveryErrorAsync -=
+                        OnConnectionRecoveryErrorAsync;
                     try
                     {
                         await _connection.AbortAsync(TimeSpan.FromSeconds(5));
@@ -781,15 +822,15 @@ public sealed class RabbitMqDeliveryConsumer(
                         _connection = null;
                     }
                 }
+
+                _rooms.Clear();
+                _consumerTags.Clear();
             }
             finally
             {
+                channelLifetime?.Dispose();
                 _channelGate.Release();
             }
         }
-
-        private sealed record RoomSetCommand(
-            HashSet<Guid> Rooms,
-            TaskCompletionSource? Completion);
     }
 }
